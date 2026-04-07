@@ -8,7 +8,9 @@ __pycache__/
 *.egg-info
 
 build
+build_real
 devel
+devel_real
 lockfiles
 
 .catkin_workspace
@@ -26,3 +28,4 @@ habitat-lab
 *.par
 bag
 wandb
+*.log

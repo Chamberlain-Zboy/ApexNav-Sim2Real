@@ -1,0 +1,19 @@
+name: apexnav-real
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - setuptools>=69
+  - wheel
+  - git
+  - cmake>=3.24
+  - ninja
+  - pkg-config
+  - numpy=1.23.5
+  - ompl
+  - armadillo
+  - osqp-eigen
+  - pip:
+      - catkin_pkg
+      - empy==3.3.4

@@ -131,6 +131,7 @@ private:
   int skip_pixel_;                 ///< Pixel skip factor for processing efficiency
   std::string frame_id_;           ///< Reference frame ID for published data
   double virtual_ground_height_;   ///< Virtual ground plane offset for navigation
+  bool depth_is_raw_mm_;    
 
   // Map state flags
   bool local_updated_, esdf_need_update_;

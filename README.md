@@ -148,6 +148,8 @@ cd .. # Return to ApexNav directory
 pip install -e .
 ```
 
+`pip install -e .` no longer tries to build `GroundingDINO` from Git during installation. Keep the `GroundingDINO/` repository cloned as described in section `1.3`, because the GroundingDINO server loads its config from that local checkout.
+
 **Note:** Any numpy-related errors will not affect subsequent operations, as long as `numpy==1.23.5` and `numba==0.60.0` are correctly installed.
 
 ## 📥 Datasets Download

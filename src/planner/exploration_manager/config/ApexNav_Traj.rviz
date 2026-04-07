@@ -120,7 +120,7 @@ Visualization Manager:
           Displays:
             - Class: rviz/Image
               Enabled: false
-              Image Topic: /habitat/camera_depth
+              Image Topic: /camera/aligned_depth_to_color/image_raw
               Max Value: 1
               Median window: 5
               Min Value: 0
@@ -132,7 +132,7 @@ Visualization Manager:
               Value: false
             - Class: rviz/Image
               Enabled: true
-              Image Topic: /habitat/camera_rgb
+              Image Topic: /camera/color/image_raw
               Max Value: 1
               Median window: 5
               Min Value: 0

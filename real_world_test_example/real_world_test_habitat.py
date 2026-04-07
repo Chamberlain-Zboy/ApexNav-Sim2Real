@@ -5,7 +5,8 @@ import os
 import sys
 import rospy
 import numpy as np
-import time
+import math
+import cv2
 from cv_bridge import CvBridge
 import message_filters
 import tf.transformations as tft
@@ -25,28 +26,52 @@ sys.path.append(parent_dir)
 from vlm.utils.get_object_utils import get_object
 from vlm.utils.get_itm_message import get_itm_message_cosine
 from llm.answer_reader.answer_reader import read_answer
-from basic_utils.object_point_cloud_utils.object_point_cloud import (
-    get_object_point_cloud,
-)
+from basic_utils.object_point_cloud_utils.object_point_cloud import convert_to_pointcloud2
+from basic_utils.object_point_cloud_utils.geometry_utils import too_offset
 
 
-def inverse_habitat_publisher_transform(sensor_pose_msg):
-    """
-    Inverse transform to recover original Habitat gps and compass from ROS sensor_pose.
-    """
+def pose_msg_to_matrix(sensor_pose_msg):
+    """Convert ROS Odometry pose to a 4x4 homogeneous transform."""
     pos = sensor_pose_msg.pose.pose.position
-    orn = sensor_pose_msg.pose.pose.orientation
+    quat = sensor_pose_msg.pose.pose.orientation
+    T = tft.quaternion_matrix([quat.x, quat.y, quat.z, quat.w])
+    T[0:3, 3] = np.array([pos.x, pos.y, pos.z], dtype=np.float32)
+    return T
 
-    # Invert position transform:
-    gps = np.array([-pos.y, pos.z - 0.88, -pos.x], dtype=np.float32)
 
-    # Invert orientation transform:
-    euler = tft.euler_from_quaternion([orn.x, orn.y, orn.z, orn.w])
-    compass_scalar = euler[2] + np.pi / 2.0
-    # Habitat compass is a single-element array
-    compass = np.array([compass_scalar], dtype=np.float32)
+def transform_points(T_world_sensor, points_sensor):
+    """Transform Nx3 points from sensor frame to world frame."""
+    if points_sensor.size == 0:
+        return points_sensor
+    homogeneous = np.hstack((points_sensor, np.ones((points_sensor.shape[0], 1), dtype=np.float32)))
+    transformed = np.dot(T_world_sensor, homogeneous.T).T
+    return transformed[:, :3]
 
-    return gps, compass
+
+def extract_object_cloud_optical_frame(depth_m, object_mask, fx, fy, cx, cy):
+    """
+    Extract 3D points in the ROS optical frame:
+    x right, y down, z forward.
+    """
+    final_mask = (object_mask * 255).astype(np.uint8)
+    final_mask = cv2.erode(final_mask, None, iterations=1)
+
+    v, u = np.where(final_mask > 0)
+    if len(v) == 0:
+        return np.empty((0, 3), dtype=np.float32)
+
+    z = depth_m[v, u]
+    valid = np.isfinite(z) & (z > 1e-6)
+    if not np.any(valid):
+        return np.empty((0, 3), dtype=np.float32)
+
+    v = v[valid]
+    u = u[valid]
+    z = z[valid]
+
+    x = (u.astype(np.float32) - cx) * z / fx
+    y = (v.astype(np.float32) - cy) * z / fy
+    return np.stack((x, y, z), axis=-1).astype(np.float32)
 
 
 class RealWorldNode:
@@ -57,14 +82,34 @@ class RealWorldNode:
 
         self.bridge = CvBridge()
 
-        # Configure subscribers
-        self.rgb_sub_ = message_filters.Subscriber("/habitat/camera_rgb", Image)
-        self.depth_sub_ = message_filters.Subscriber("/habitat/camera_depth", Image)
-        self.sensor_pose_sub_ = message_filters.Subscriber(
-            "/habitat/sensor_pose", Odometry
+        self.sensor_pose_topic = rospy.get_param("~sensor_pose_topic", "/apexnav/sensor_pose")
+        self.odom_topic = rospy.get_param("~odom_topic", "/apexnav/odom")
+        self.rgb_topic = rospy.get_param("~rgb_topic", "/camera/color/image_raw")
+        self.depth_topic = rospy.get_param(
+            "~depth_topic", "/camera/aligned_depth_to_color/image_raw"
         )
 
-        rospy.Subscriber("/habitat/odom", Odometry, self.odom_callback, queue_size=10)
+        cfg_ds = self.config.habitat.simulator.agents.main_agent.sim_sensors.depth_sensor
+        self.camera_min_depth = float(cfg_ds.min_depth)
+        self.camera_max_depth = float(cfg_ds.max_depth)
+        width = float(cfg_ds.width)
+        height = float(cfg_ds.height)
+        hfov = float(cfg_ds.hfov)
+        default_fx = width / (2.0 * math.tan(hfov * math.pi / 360.0))
+        default_fy = height / (2.0 * math.tan(hfov / width * height * math.pi / 360.0))
+        self.fx = float(rospy.get_param("/exploration_node/map_ros/fx", default_fx))
+        self.fy = float(rospy.get_param("/exploration_node/map_ros/fy", default_fy))
+        self.cx = float(rospy.get_param("/exploration_node/map_ros/cx", width / 2.0))
+        self.cy = float(rospy.get_param("/exploration_node/map_ros/cy", height / 2.0))
+
+        # Configure subscribers
+        self.rgb_sub_ = message_filters.Subscriber(self.rgb_topic, Image)
+        self.depth_sub_ = message_filters.Subscriber(self.depth_topic, Image)
+        self.sensor_pose_sub_ = message_filters.Subscriber(
+            self.sensor_pose_topic, Odometry
+        )
+
+        rospy.Subscriber(self.odom_topic, Odometry, self.odom_callback, queue_size=10)
 
         # Configure publishers
         self.confidence_threshold_pub_ = rospy.Publisher(
@@ -82,19 +127,29 @@ class RealWorldNode:
 
         # Initialize detector
         # Synchronize RGB, depth and sensor_pose topics
+        # self.sync_detect = message_filters.ApproximateTimeSynchronizer(
+        #     [self.rgb_sub_, self.depth_sub_, self.sensor_pose_sub_],
+        #     queue_size=5,
+        #     slop=0.01,
+        # )
         self.sync_detect = message_filters.ApproximateTimeSynchronizer(
             [self.rgb_sub_, self.depth_sub_, self.sensor_pose_sub_],
             queue_size=5,
-            slop=0.01,
+            slop=0.1,
         )
         self.sync_detect.registerCallback(self.sync_detect_callback)
 
         # Initialize value module
         # (uses synchronized RGB/depth/sensor_pose messages)
+        # self.sync_value = message_filters.ApproximateTimeSynchronizer(
+        #     [self.rgb_sub_, self.depth_sub_, self.sensor_pose_sub_],
+        #     queue_size=5,
+        #     slop=0.01,
+        # )
         self.sync_value = message_filters.ApproximateTimeSynchronizer(
             [self.rgb_sub_, self.depth_sub_, self.sensor_pose_sub_],
             queue_size=5,
-            slop=0.01,
+            slop=0.1,
         )
         self.sync_value.registerCallback(self.sync_value_callback)
 
@@ -131,20 +186,19 @@ class RealWorldNode:
             return
         self.processing_detect = True
         try:
-            # rospy.loginfo("detect: Received synchronized RGB and depth images")
-            stamp = rgb_msg.header.stamp
-            time_diff = abs((stamp - sensor_pose_msg.header.stamp).to_sec())
-            if time_diff > 0.1:
-                # If timestamps differ significantly, skip this pair
-                # and allow the next synchronized callback to run.
-                return
-
             rgb_cv = self.bridge.imgmsg_to_cv2(rgb_msg, desired_encoding="rgb8")
             depth_img = self.bridge.imgmsg_to_cv2(
                 depth_msg, desired_encoding="passthrough"
             )
-            transform_depth_img = depth_img.astype(np.float32)
-            depth_cv = np.expand_dims(transform_depth_img, axis=-1)
+            if depth_msg.encoding == "16UC1":
+                depth_m = depth_img.astype(np.float32) * 1e-3
+            elif depth_msg.encoding == "32FC1":
+                depth_m = depth_img.astype(np.float32)
+            else:
+                rospy.logwarn_throttle(
+                    5.0, "Unsupported depth encoding for detection: %s", depth_msg.encoding
+                )
+                return
 
             cld_with_score_msg = MultipleMasksWithConfidence()
             cld_with_score_msg.point_clouds = []
@@ -162,18 +216,33 @@ class RealWorldNode:
                 self.label, rgb_cv, self.config.detector, self.llm_answer
             )
 
-            # Use inverse transform to recover original Habitat observations format
-            gps, compass = inverse_habitat_publisher_transform(sensor_pose_msg)
+            T_world_sensor = pose_msg_to_matrix(sensor_pose_msg)
 
-            observations = {
-                "depth": depth_cv,
-                "gps": gps,
-                "compass": compass,  # Already a numpy array from inverse function
-            }
+            obj_point_cloud_list = []
+            for object_mask in object_masks_list:
+                local_cloud = extract_object_cloud_optical_frame(
+                    depth_m,
+                    object_mask,
+                    self.fx,
+                    self.fy,
+                    self.cx,
+                    self.cy,
+                )
 
-            obj_point_cloud_list = get_object_point_cloud(
-                self.config, observations, object_masks_list
-            )
+                if local_cloud.shape[0] == 0:
+                    obj_point_cloud_list.append(convert_to_pointcloud2(np.empty((0, 4), dtype=np.float32)))
+                    continue
+
+                within_range = (local_cloud[:, 2] <= self.camera_max_depth * 0.95).astype(np.float32)
+                if too_offset(object_mask):
+                    within_range = np.ones_like(local_cloud[:, 2], dtype=np.float32) * np.random.rand()
+                else:
+                    within_range[within_range == 0] = np.random.rand()
+
+                world_cloud = transform_points(T_world_sensor, local_cloud)
+                world_cloud = np.concatenate((world_cloud, within_range[:, None]), axis=1)
+                obj_point_cloud_list.append(convert_to_pointcloud2(world_cloud))
+
             cld_with_score_msg.point_clouds = obj_point_cloud_list
             cld_with_score_msg.confidence_scores = score_list
             cld_with_score_msg.label_indices = label_list
@@ -191,6 +260,7 @@ class RealWorldNode:
             self.processing_detect = False
 
     def sync_value_callback(self, rgb_msg, depth_msg, sensor_pose_msg):
+        # rospy.loginfo("value callback triggered")
         # If a value run is already in progress, skip this invocation.
         if self.processing_value:
             return
@@ -198,7 +268,8 @@ class RealWorldNode:
         try:
             stamp = rgb_msg.header.stamp
             time_diff = abs((stamp - sensor_pose_msg.header.stamp).to_sec())
-            if time_diff > 0.1:
+            # if time_diff > 0.1:
+            if time_diff > 0.3:
                 # If timestamps differ significantly, skip this pair
                 return
 

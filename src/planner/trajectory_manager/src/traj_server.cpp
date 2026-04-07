@@ -386,7 +386,7 @@ public:
   void publishRobotMarker()
   {
     const double robot_height = 0.15;
-    const double robot_radius = 0.18;
+    const double robot_radius = 0.16;
 
     visualization_msgs::Marker marker;
     marker.header.frame_id = "world";  // Set reference frame

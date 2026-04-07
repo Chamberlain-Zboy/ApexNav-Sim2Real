@@ -26,6 +26,8 @@ void ExplorationFSMReal::init(ros::NodeHandle& nh)
   nh.param("fsm/replan_traj_end_threshold", fp_->replan_traj_end_threshold_, 1.0);
   nh.param("fsm/replan_frontier_change_delay", fp_->replan_frontier_change_delay_, 0.5);
   nh.param("fsm/replan_timeout", fp_->replan_timeout_, 2.0);
+  nh.param("fsm/auto_start_vln", auto_start_vln_, false);
+  nh.param("fsm/auto_start_delay", auto_start_delay_, 1.0);
 
   /* ROS Timer */
   exec_timer_ = nh.createTimer(
@@ -76,12 +78,33 @@ void ExplorationFSMReal::FSMCallback(const ros::TimerEvent& e)
       // Go to WAIT_TRIGGER when prerequisites are ready
       clearVisMarker();
       transitState(RealFSM::State::WAIT_TRIGGER, "FSM");
+      wait_trigger_start_time_ = ros::Time::now();
+      wait_trigger_started_ = true;
       break;
     }
 
     case RealFSM::State::WAIT_TRIGGER: {
-      // Do nothing but wait for trigger
-      ROS_WARN_THROTTLE(1.0, "[Real] Waiting for trigger...");
+      if (auto_start_vln_) {
+        if (!wait_trigger_started_) {
+          wait_trigger_start_time_ = ros::Time::now();
+          wait_trigger_started_ = true;
+        }
+
+        const double wait_time = (ros::Time::now() - wait_trigger_start_time_).toSec();
+        if (wait_time >= auto_start_delay_) {
+          fd_->trigger_ = true;
+          ROS_INFO("[Real] Auto-start triggered after %.2f s.", wait_time);
+          transitState(RealFSM::State::PLAN_TRAJ, "autoStart");
+          break;
+        }
+
+        ROS_WARN_THROTTLE(
+            1.0, "[Real] Waiting for auto-start... %.2f / %.2f s", wait_time, auto_start_delay_);
+      }
+      else {
+        // Do nothing but wait for manual trigger
+        ROS_WARN_THROTTLE(1.0, "[Real] Waiting for trigger...");
+      }
       break;
     }
 
@@ -455,6 +478,7 @@ void ExplorationFSMReal::triggerCallback(const geometry_msgs::PoseStampedConstPt
     return;
 
   fd_->trigger_ = true;
+  wait_trigger_started_ = false;
   ROS_INFO("[Real] Exploration triggered!");
   transitState(RealFSM::State::PLAN_TRAJ, "triggerCallback");
 }
@@ -639,6 +663,11 @@ void ExplorationFSMReal::transitState(RealFSM::State new_state, std::string pos_
     "FINISH" };
   ROS_INFO("[Real FSM]: %s -> from %s to %s", pos_call.c_str(),
       state_str[static_cast<int>(state_)].c_str(), state_str[static_cast<int>(new_state)].c_str());
+
+  if (new_state != RealFSM::State::WAIT_TRIGGER) {
+    wait_trigger_started_ = false;
+  }
+
   state_ = new_state;
 }
 

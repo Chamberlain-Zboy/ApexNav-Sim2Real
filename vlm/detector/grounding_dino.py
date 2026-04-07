@@ -3,14 +3,20 @@ from typing import Optional
 import numpy as np
 import torch
 import torchvision.transforms.functional as F
-import groundingdino.datasets.transforms as T
 from vlm.detector.detections import ObjectDetections
 
 from ..server_wrapper import ServerMixin, host_model, send_request, str_to_image
 
+_GROUNDING_DINO_IMPORT_ERROR: Optional[ModuleNotFoundError] = None
+
 try:
     from groundingdino.util.inference import load_model, predict
 except ModuleNotFoundError:
+    _GROUNDING_DINO_IMPORT_ERROR = ModuleNotFoundError(
+        "groundingdino is not installed. Clone the GroundingDINO repository as "
+        "'GroundingDINO/' following the README, or install it separately before "
+        "starting the GroundingDINO server."
+    )
     print(
         "Could not import groundingdino. This is OK if you are only using the client."
     )
@@ -28,6 +34,8 @@ class GroundingDINO:
         caption: str = CLASSES,
         device: torch.device = torch.device("cuda"),
     ):
+        if _GROUNDING_DINO_IMPORT_ERROR is not None:
+            raise _GROUNDING_DINO_IMPORT_ERROR
         self.model = load_model(
             model_config_path=config_path, model_checkpoint_path=weights_path
         ).to(device)

@@ -10,6 +10,7 @@
  */
 
 #include <plan_env/map_ros.h>
+#include <Eigen/Geometry>
 
 namespace apexnav_planner {
 
@@ -36,6 +37,8 @@ void MapROS::init()
   node_.param("map_ros/skip_pixel", skip_pixel_, -1);
   node_.param("map_ros/frame_id", frame_id_, string("world"));
   node_.param("map_ros/virtual_ground_height", virtual_ground_height_, -0.28);
+  node_.param("map_ros/depth_is_raw_mm", depth_is_raw_mm_, false);
+
 
   // Handle Habitat simulator vs real-world configuration
   bool is_real_world;
@@ -177,7 +180,6 @@ void MapROS::detectedObjectCloudCallback(const plan_env::MultipleMasksWithConfid
     auto confidence_score = msg->confidence_scores[i];
     auto label = msg->label_indices[i];
 
-    // Convert ROS message to PCL point cloud
     PointCloud3D::Ptr single_object_cloud(new PointCloud3D());
     pcl::fromROSMsg(cloud, *single_object_cloud);
     *all_object_cloud += *single_object_cloud;
@@ -250,7 +252,7 @@ void MapROS::detectedObjectCloudCallback(const plan_env::MultipleMasksWithConfid
   publishPointCloud(over_depth_object_cloud_pub_, map_->object_map2d_->over_depth_object_cloud_);
 
   // Update object map with processed detection results
-  *map_->object_map2d_->all_object_clouds_ = *filtered_all_object_cloud;
+  // *map_->object_map2d_->all_object_clouds_ = *filtered_all_object_cloud;
   vector<int> detected_object_cluster_ids;
   map_->inputObjectCloud2D(detected_objects, detected_object_cluster_ids);
 
@@ -259,7 +261,7 @@ void MapROS::detectedObjectCloudCallback(const plan_env::MultipleMasksWithConfid
   //   ROS_INFO("Detected object id is %d", object_id);
 
   // Extract observation data from depth sensor for objects not detected by vision
-  getObservationObjectsCloud(detected_object_cluster_ids);
+  // getObservationObjectsCloud(detected_object_cluster_ids);
 
   double object_map_process_time = (ros::Time::now() - t1).toSec();
   ROS_INFO_THROTTLE(
@@ -282,56 +284,124 @@ void MapROS::updateESDFCallback(const ros::TimerEvent& /*event*/)
   esdf_timer_.start();
 }
 
+// void MapROS::depthPoseCallback(
+//     const sensor_msgs::ImageConstPtr& img, const nav_msgs::OdometryConstPtr& pose)
+// {
+//   // Extract camera pose from odometry message
+//   camera_pos_(0) = pose->pose.pose.position.x;
+//   camera_pos_(1) = pose->pose.pose.position.y;
+//   camera_pos_(2) = pose->pose.pose.position.z;
+//   camera_q_ = Eigen::Quaterniond(pose->pose.pose.orientation.w, pose->pose.pose.orientation.x,
+//       pose->pose.pose.orientation.y, pose->pose.pose.orientation.z);
+
+//   // Calculate camera yaw angle for value map updates
+//   Eigen::Vector3d euler =
+//       camera_q_.toRotationMatrix().eulerAngles(2, 1, 0);  // ZYX order: yaw, roll, pitch
+//   double camera_yaw = euler[0];
+//   Eigen::Vector2d camera_pos = Eigen::Vector2d(camera_pos_(0), camera_pos_(1));
+
+//   // Skip processing if camera is outside map bounds
+//   if (!map_->isInMap(camera_pos))
+//     return;
+
+//   // Convert depth image format (Habitat publishes Float32, some sensors use 8UC1)
+//   cv_bridge::CvImagePtr cv_ptr = cv_bridge::toCvCopy(img, img->encoding);
+//   if (img->encoding == sensor_msgs::image_encodings::TYPE_32FC1)
+//     (cv_ptr->image).convertTo(cv_ptr->image, CV_16UC1, k_depth_scaling_factor_);
+//   if (img->encoding == sensor_msgs::image_encodings::TYPE_8UC1)
+//     (cv_ptr->image).convertTo(cv_ptr->image, CV_16UC1, 255.0);
+//   cv_ptr->image.copyTo(*depth_image_);
+
+//   auto t1 = ros::Time::now();
+
+//   // Process depth image into 3D point cloud and filter to 2D representation
+//   processDepthImage();
+//   filterPointCloudToXY();
+
+//   // Update occupancy grid with filtered depth data
+//   vector<Eigen::Vector2i> free_grids;
+//   // Dilate free_grids to ensure more complete coverage
+//   dilateGrids(free_grids, 1);
+//   map_->inputDepthCloud2D(filtered_depth_cloud2d_, camera_pos_, free_grids);
+//   double process_time = (ros::Time::now() - t1).toSec();
+//   ROS_INFO_THROTTLE(50.0, "[Calculating Time] Grid Map process time = %.3f s", process_time);
+
+//   t1 = ros::Time::now();
+//   // Update semantic value map if ITM score is available
+//   if (itm_score_ != -1.0)
+//     map_->value_map_->updateValueMap(camera_pos, camera_yaw, free_grids, itm_score_);
+//   double value_map_time = (ros::Time::now() - t1).toSec();
+//   ROS_INFO_THROTTLE(50.0, "[Calculating Time] Value Map process time = %.3f s", value_map_time);
+
+//   // Trigger ESDF update if local map has been updated
+//   if (local_updated_) {
+//     map_->clearAndInflateLocalMap();
+//     esdf_need_update_ = true;
+//     local_updated_ = false;
+//   }
+// }
+
 void MapROS::depthPoseCallback(
     const sensor_msgs::ImageConstPtr& img, const nav_msgs::OdometryConstPtr& pose)
 {
-  // Extract camera pose from odometry message
+  // ROS_WARN_THROTTLE(1.0, "[depthPoseCallback] entered, encoding=%s, w=%d h=%d",
+  //                   img->encoding.c_str(), img->width, img->height);
+
   camera_pos_(0) = pose->pose.pose.position.x;
   camera_pos_(1) = pose->pose.pose.position.y;
   camera_pos_(2) = pose->pose.pose.position.z;
-  camera_q_ = Eigen::Quaterniond(pose->pose.pose.orientation.w, pose->pose.pose.orientation.x,
-      pose->pose.pose.orientation.y, pose->pose.pose.orientation.z);
+  camera_q_ = Eigen::Quaterniond(
+      pose->pose.pose.orientation.w,
+      pose->pose.pose.orientation.x,
+      pose->pose.pose.orientation.y,
+      pose->pose.pose.orientation.z);
 
-  // Calculate camera yaw angle for value map updates
+  // ROS_WARN_THROTTLE(1.0, "[depthPoseCallback] camera_pos=(%.3f, %.3f, %.3f)",
+  //                   camera_pos_(0), camera_pos_(1), camera_pos_(2));
+
   Eigen::Vector3d euler =
-      camera_q_.toRotationMatrix().eulerAngles(2, 1, 0);  // ZYX order: yaw, roll, pitch
+      camera_q_.toRotationMatrix().eulerAngles(2, 1, 0);
   double camera_yaw = euler[0];
   Eigen::Vector2d camera_pos = Eigen::Vector2d(camera_pos_(0), camera_pos_(1));
 
-  // Skip processing if camera is outside map bounds
-  if (!map_->isInMap(camera_pos))
-    return;
+  // if (!map_->isInMap(camera_pos)) {
+  //   ROS_WARN_THROTTLE(1.0, "[depthPoseCallback] camera out of map, skip");
+  //   return;
+  // }
 
-  // Convert depth image format (Habitat publishes Float32, some sensors use 8UC1)
   cv_bridge::CvImagePtr cv_ptr = cv_bridge::toCvCopy(img, img->encoding);
-  if (img->encoding == sensor_msgs::image_encodings::TYPE_32FC1)
+
+  if (!depth_image_) {
+    depth_image_.reset(new cv::Mat());
+  }
+
+  if (img->encoding == sensor_msgs::image_encodings::TYPE_32FC1) {
     (cv_ptr->image).convertTo(cv_ptr->image, CV_16UC1, k_depth_scaling_factor_);
-  if (img->encoding == sensor_msgs::image_encodings::TYPE_8UC1)
+  } else if (img->encoding == sensor_msgs::image_encodings::TYPE_8UC1) {
     (cv_ptr->image).convertTo(cv_ptr->image, CV_16UC1, 255.0);
+  } else if (img->encoding == sensor_msgs::image_encodings::TYPE_16UC1) {
+    // RealSense aligned depth, keep as is
+  } else {
+    ROS_WARN_THROTTLE(1.0, "[depthPoseCallback] unsupported encoding: %s",
+                      img->encoding.c_str());
+    return;
+  }
+
   cv_ptr->image.copyTo(*depth_image_);
 
-  auto t1 = ros::Time::now();
-
-  // Process depth image into 3D point cloud and filter to 2D representation
   processDepthImage();
   filterPointCloudToXY();
 
-  // Update occupancy grid with filtered depth data
+  // ROS_WARN_THROTTLE(1.0, "[depthPoseCallback] filtered_depth_cloud2d size=%zu",
+  //                   filtered_depth_cloud2d_->points.size());
+
   vector<Eigen::Vector2i> free_grids;
-  // Dilate free_grids to ensure more complete coverage
   dilateGrids(free_grids, 1);
   map_->inputDepthCloud2D(filtered_depth_cloud2d_, camera_pos_, free_grids);
-  double process_time = (ros::Time::now() - t1).toSec();
-  ROS_INFO_THROTTLE(50.0, "[Calculating Time] Grid Map process time = %.3f s", process_time);
 
-  t1 = ros::Time::now();
-  // Update semantic value map if ITM score is available
   if (itm_score_ != -1.0)
     map_->value_map_->updateValueMap(camera_pos, camera_yaw, free_grids, itm_score_);
-  double value_map_time = (ros::Time::now() - t1).toSec();
-  ROS_INFO_THROTTLE(50.0, "[Calculating Time] Value Map process time = %.3f s", value_map_time);
 
-  // Trigger ESDF update if local map has been updated
   if (local_updated_) {
     map_->clearAndInflateLocalMap();
     esdf_need_update_ = true;
@@ -339,11 +409,58 @@ void MapROS::depthPoseCallback(
   }
 }
 
+// void MapROS::processDepthImage()
+// {
+//   proj_points_cnt_ = 0;
+
+//   uint16_t* row_ptr;
+//   int cols = depth_image_->cols;
+//   int rows = depth_image_->rows;
+//   double depth;
+//   Eigen::Matrix3d camera_r = camera_q_.toRotationMatrix();
+//   Eigen::Vector3d pt_cur, pt_world;
+//   const double inv_factor = 1.0 / k_depth_scaling_factor_;
+
+//   // Iterate through depth image pixels with margin and skipping for efficiency
+//   for (int v = depth_filter_margin_; v < rows - depth_filter_margin_; v += skip_pixel_) {
+//     row_ptr = depth_image_->ptr<uint16_t>(v) + depth_filter_margin_;
+//     for (int u = depth_filter_margin_; u < cols - depth_filter_margin_; u += skip_pixel_) {
+//       // Convert pixel depth value to metric distance
+//       depth = (*row_ptr) * inv_factor * (depth_filter_maxdist_ - depth_filter_mindist_) +
+//               depth_filter_mindist_;
+//       row_ptr = row_ptr + skip_pixel_;
+
+//       // Apply depth range filtering
+//       if (depth > depth_filter_maxdist_)
+//         depth = depth_filter_maxdist_;
+//       else if (depth < depth_filter_mindist_)
+//         continue;
+
+//       // Project pixel to 3D camera coordinates
+//       pt_cur(0) = (u - cx_) * depth / fx_;
+//       pt_cur(1) = (v - cy_) * depth / fy_;
+//       pt_cur(2) = depth;
+
+//       // Transform to world coordinates
+//       pt_world = camera_r * pt_cur + camera_pos_;
+//       auto& pt = depth_cloud_->points[proj_points_cnt_++];
+//       pt.x = pt_world[0];
+//       pt.y = pt_world[1];
+//       pt.z = pt_world[2];
+//     }
+//   }
+//   publishPointCloud(depth_cloud_pub_, depth_cloud_);
+// }
+
 void MapROS::processDepthImage()
 {
   proj_points_cnt_ = 0;
 
-  uint16_t* row_ptr;
+  // if (!depth_image_ || depth_image_->empty()) {
+  //   ROS_WARN_THROTTLE(1.0, "[processDepthImage] depth_image_ empty");
+  //   return;
+  // }
+
   int cols = depth_image_->cols;
   int rows = depth_image_->rows;
   double depth;
@@ -351,34 +468,61 @@ void MapROS::processDepthImage()
   Eigen::Vector3d pt_cur, pt_world;
   const double inv_factor = 1.0 / k_depth_scaling_factor_;
 
-  // Iterate through depth image pixels with margin and skipping for efficiency
-  for (int v = depth_filter_margin_; v < rows - depth_filter_margin_; v += skip_pixel_) {
-    row_ptr = depth_image_->ptr<uint16_t>(v) + depth_filter_margin_;
-    for (int u = depth_filter_margin_; u < cols - depth_filter_margin_; u += skip_pixel_) {
-      // Convert pixel depth value to metric distance
-      depth = (*row_ptr) * inv_factor * (depth_filter_maxdist_ - depth_filter_mindist_) +
-              depth_filter_mindist_;
-      row_ptr = row_ptr + skip_pixel_;
+  // ROS_WARN_THROTTLE(1.0,
+  //     "[processDepthImage] entered rows=%d cols=%d raw_mm=%d min=%.3f max=%.3f fx=%.3f fy=%.3f cx=%.3f cy=%.3f",
+  //     rows, cols, (int)depth_is_raw_mm_,
+  //     depth_filter_mindist_, depth_filter_maxdist_,
+  //     fx_, fy_, cx_, cy_);
 
-      // Apply depth range filtering
+  const int max_pts = (rows / skip_pixel_ + 1) * (cols / skip_pixel_ + 1);
+  if ((int)depth_cloud_->points.size() < max_pts) {
+    depth_cloud_->points.resize(max_pts);
+  }
+
+  for (int v = depth_filter_margin_; v < rows - depth_filter_margin_; v += skip_pixel_) {
+    const uint16_t* row_ptr = depth_image_->ptr<uint16_t>(v) + depth_filter_margin_;
+
+    for (int u = depth_filter_margin_; u < cols - depth_filter_margin_; u += skip_pixel_) {
+      uint16_t raw = *row_ptr;
+      row_ptr += skip_pixel_;
+
+      if (depth_is_raw_mm_) {
+        depth = static_cast<double>(raw) * 1e-3;
+      } else {
+        depth = raw * inv_factor * (depth_filter_maxdist_ - depth_filter_mindist_) +
+                depth_filter_mindist_;
+      }
+
+      if (depth_is_raw_mm_ && depth <= 1e-6)
+        continue;
+
       if (depth > depth_filter_maxdist_)
         depth = depth_filter_maxdist_;
       else if (depth < depth_filter_mindist_)
         continue;
 
-      // Project pixel to 3D camera coordinates
       pt_cur(0) = (u - cx_) * depth / fx_;
       pt_cur(1) = (v - cy_) * depth / fy_;
       pt_cur(2) = depth;
 
-      // Transform to world coordinates
       pt_world = camera_r * pt_cur + camera_pos_;
+
       auto& pt = depth_cloud_->points[proj_points_cnt_++];
       pt.x = pt_world[0];
       pt.y = pt_world[1];
       pt.z = pt_world[2];
     }
   }
+
+  depth_cloud_->points.resize(proj_points_cnt_);
+
+  // ROS_WARN_THROTTLE(1.0, "[processDepthImage] proj_points_cnt_=%d", proj_points_cnt_);
+
+  // if (proj_points_cnt_ == 0) {
+  //   ROS_WARN_THROTTLE(1.0, "[processDepthImage] no valid points");
+  //   return;
+  // }
+
   publishPointCloud(depth_cloud_pub_, depth_cloud_);
 }
 
@@ -513,14 +657,14 @@ void MapROS::filterPointCloudToXY()
 
       // Interpolate ray from camera to point, finding intersection with virtual ground
       if (interpolateLineAtZ(pt_pos, camera_pos_, cur_floor_height + virtual_ground, ground_pos)) {
-        Point2D pt_xy;
-        pt_xy.x = ground_pos(0);
-        pt_xy.y = ground_pos(1);
-        filtered_depth_cloud2d_->points.push_back(pt_xy);
-        under_ground_cloud_2d->points.push_back(pt_xy);
+        // Point2D pt_xy;
+        // pt_xy.x = ground_pos(0);
+        // pt_xy.y = ground_pos(1);
+        // filtered_depth_cloud2d_->points.push_back(pt_xy);
+        // under_ground_cloud_2d->points.push_back(pt_xy);
       }
     }
-    map_->inputVirtualGround(under_ground_cloud_2d);
+    // map_->inputVirtualGround(under_ground_cloud_2d);
   }
 
   double filter_time = (ros::Time::now() - t1).toSec();

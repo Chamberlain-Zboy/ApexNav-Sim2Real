@@ -32,7 +32,7 @@
         <param name="sdf_map/resolution" value="0.05" />
         <param name="sdf_map/map_size_x" value="$(arg map_size_x_)" />
         <param name="sdf_map/map_size_y" value="$(arg map_size_y_)" />
-        <param name="sdf_map/obstacles_inflation" value="0.18" />
+        <param name="sdf_map/obstacles_inflation" value="0.12" />
         <param name="sdf_map/local_bound" value="5.0"/>
 
         <param name="sdf_map/p_hit" value="0.90"/>
@@ -48,17 +48,19 @@
         <param name="map_ros/cy" value="$(arg cy_)"/>
         <param name="map_ros/fx" value="$(arg fx_)"/>
         <param name="map_ros/fy" value="$(arg fy_)"/>
-        <param name="map_ros/depth_filter_maxdist" value="4.99"/>
-        <param name="map_ros/depth_filter_mindist" value="0.0"/>
+        <!-- <param name="map_ros/depth_filter_maxdist" value="4.99"/> -->
+        <param name="map_ros/depth_filter_maxdist" value="6.99"/>
+        <param name="map_ros/depth_filter_mindist" value="0.20"/>
         <param name="map_ros/depth_filter_margin" value="2"/>
         <param name="map_ros/filter_min_height" value="0.28"/>
         <param name="map_ros/filter_max_height" value="1.18"/>
+        <param name="map_ros/depth_is_raw_mm" value="true"/>
         <param name="map_ros/k_depth_scaling_factor" value="65535.0"/>
         <param name="map_ros/skip_pixel" value="1"/>
         <param name="map_ros/frame_id" value="world"/>
         <param name="map_ros/virtual_ground_height" value="-0.34"/>
 
-        <param name="fsm/replan_time" value="0.30" type="double"/>
+        <param name="fsm/replan_time" value="0.60" type="double"/>
         <param name="fsm/replan_traj_end_threshold" value="1.0" type="double"/>
         <param name="fsm/replan_frontier_change_delay" value="1.0" type="double"/>
         <param name="fsm/replan_timeout" value="3.0" type="double"/>

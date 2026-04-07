@@ -18,13 +18,12 @@ llm:
     ollama: 'qwen3:8b'
 
 habitat_sensor:
-  camera_min_depth: 0.0
-  camera_max_depth: 5.0
-  camera_height: 0.88
-  hfov: 79
-  height: 480
-  width: 640
-
+  camera_min_depth: 0.2
+  camera_max_depth: 6.99
+  camera_height: 0.35
+  hfov: 70
+  height: 240
+  width: 424
 
 habitat:
   simulator:
@@ -32,13 +31,12 @@ habitat:
       main_agent:
         sim_sensors:
           depth_sensor:
-            # position: [x, y, z] (y is camera height)
-            position: [0.0, 0.88, 0.0]
-            min_depth: 0.0
-            max_depth: 5.0
-            hfov: 79
-            height: 480
-            width: 640
+            position: [0.0, 0.35, 0.0]
+            min_depth: 0.2
+            max_depth: 6.99
+            hfov: 70
+            height: 240
+            width: 424
 
 record_file_name: "record.txt"
 continue_file_name: "continue.txt"

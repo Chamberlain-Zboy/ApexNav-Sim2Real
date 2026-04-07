@@ -96,6 +96,11 @@ int KinoAstar::search(
   //   ROS_ERROR("KinoAstar: start is not free!");
   //   return NO_PATH;
   // }
+  isocc = isCollisionPosYaw(start_state.head(2), start_state[2]);
+  if (isocc) {
+    ROS_ERROR("KinoAstar: start is in collision!");
+    return NO_PATH;
+  }
   isocc = isCollisionPosYaw(end_state.head(2), end_state[2]);
   if (isocc) {
     ROS_WARN("KinoAstar: end is not free!");
@@ -612,42 +617,28 @@ bool KinoAstar::isCollisionPosYaw(const Eigen::Vector2d& pos, const double& yaw)
   double norm41 = (corner1 - corner4).norm();
 
   double height = 0.0;
-  check_occ = checkCollision(corner1.x(), corner1.y(), height);
-  if (check_occ == 1)
-    return true;
-  check_occ = checkCollision(corner2.x(), corner2.y(), height);
-  if (check_occ == 1)
-    return true;
-  check_occ = checkCollision(corner3.x(), corner3.y(), height);
-  if (check_occ == 1)
-    return true;
-  check_occ = checkCollision(corner4.x(), corner4.y(), height);
-  if (check_occ == 1)
-    return true;
+  Eigen::Vector2d corners[4] = {corner1, corner2, corner3, corner4};
+  for (int i = 0; i < 4; ++i) {
+    check_occ = checkCollision(corners[i].x(), corners[i].y(), height);
+    if (check_occ == 1)
+      return true;
+  }
 
-  for (double dl = collision_interval_; dl < norm12; dl += collision_interval_) {
-    point = dl / norm12 * (corner2 - corner1) + corner1;
-    check_occ = checkCollision(point.x(), point.y(), height);
-    if (check_occ == 1)
-      return true;
-  }
-  for (double dl = collision_interval_; dl < norm23; dl += collision_interval_) {
-    point = dl / norm23 * (corner3 - corner2) + corner2;
-    check_occ = checkCollision(point.x(), point.y(), height);
-    if (check_occ == 1)
-      return true;
-  }
-  for (double dl = collision_interval_; dl < norm34; dl += collision_interval_) {
-    point = dl / norm34 * (corner4 - corner3) + corner3;
-    check_occ = checkCollision(point.x(), point.y(), height);
-    if (check_occ == 1)
-      return true;
-  }
-  for (double dl = collision_interval_; dl < norm41; dl += collision_interval_) {
-    point = dl / norm41 * (corner1 - corner4) + corner4;
-    check_occ = checkCollision(point.x(), point.y(), height);
-    if (check_occ == 1)
-      return true;
+  // edge 0: 1-2, edge 1: 2-3, edge 2: 3-4, edge 3: 4-1
+  struct EdgeInfo { Eigen::Vector2d from; Eigen::Vector2d to; double norm; };
+  EdgeInfo edges[4] = {
+    {corner1, corner2, norm12},
+    {corner2, corner3, norm23},
+    {corner3, corner4, norm34},
+    {corner4, corner1, norm41}
+  };
+  for (int e = 0; e < 4; ++e) {
+    for (double dl = collision_interval_; dl < edges[e].norm; dl += collision_interval_) {
+      point = dl / edges[e].norm * (edges[e].to - edges[e].from) + edges[e].from;
+      check_occ = checkCollision(point.x(), point.y(), height);
+      if (check_occ == 1)
+        return true;
+    }
   }
 
   return false;

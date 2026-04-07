@@ -2,18 +2,34 @@
   <!-- Real-world exploration launch file -->
 
   <!-- size of map, change the size in x, y according to your application -->
-  <arg name="map_size_x" value="80.0"/>
-  <arg name="map_size_y" value="80.0"/>
+  <!-- <arg name="map_size_x" value="80.0"/>
+  <arg name="map_size_y" value="80.0"/> -->
+
+  <arg name="map_size_x" value="20.0"/>
+  <arg name="map_size_y" value="20.0"/>
 
   <!-- Real-world mode flag -->
   <arg name="is_real_world" default="true"/>
 
+  <!-- Target object label for real-world exploration (e.g. "chair", "tv", "bed", "potted plant") -->
+  <arg name="target_label" default="potted plant"/>
+
+  <!-- Camera intrinsics -->
+  <arg name="fx" default="304.08868408203125"/>
+  <arg name="fy" default="304.0729675292969"/>
+  <arg name="cx" default="216.03964233398438"/>
+  <arg name="cy" default="122.1353988647461"/>
+
   <!-- topic of your odometry such as VIO or LIO -->
-  <arg name="odom_topic" value="/habitat/odom" />
+  <!-- <arg name="odom_topic" value="/habitat/odom" /> -->
+  <arg name="odom_topic" value="/apexnav/odom" />
   <!-- transform of camera frame in the world frame -->
-  <arg name="sensor_pose_topic" value="/habitat/sensor_pose"/>
+  <!-- <arg name="sensor_pose_topic" value="/habitat/sensor_pose"/> -->
+  <arg name="sensor_pose_topic" value="/apexnav/sensor_pose"/>
   <!-- depth image, 640x480 by default -->
-  <arg name="depth_topic" value="/habitat/camera_depth"/>
+  <!-- <arg name="depth_topic" value="/habitat/camera_depth"/> -->
+  <arg name="depth_topic" value="/camera/aligned_depth_to_color/image_raw"/>
+  
 
   <!-- TODO: Load real-world specific configuration -->
   <!-- <rosparam file="$(find exploration_manager)/config/real_world_params.yaml" command="load" /> -->
@@ -31,10 +47,10 @@
     <arg name="depth_topic_" value="$(arg depth_topic)"/>
 
     <!-- intrinsic params of the depth camera - TODO: update for your camera -->
-    <arg name="cx_" value="320"/>
-    <arg name="cy_" value="240"/>
-    <arg name="fx_" value="388.1910413097385"/>
-    <arg name="fy_" value="422.0475153598262"/>
+    <arg name="cx_" value="$(arg cx)"/>
+    <arg name="cy_" value="$(arg cy)"/>
+    <arg name="fx_" value="$(arg fx)"/>
+    <arg name="fy_" value="$(arg fy)"/>
   </include>
 
   <!-- Trajectory server for real robot control -->
@@ -52,5 +68,12 @@
 
   <!-- TODO: Add additional real-world nodes if needed -->
   <!-- e.g., localization, sensor drivers, safety monitors, etc. -->
+
+  <node name="label_publisher"
+        pkg="exploration_manager"
+        type="label_publisher.py"
+        output="screen">
+    <param name="target_label" value="$(arg target_label)"/>
+  </node>
 
 </launch>

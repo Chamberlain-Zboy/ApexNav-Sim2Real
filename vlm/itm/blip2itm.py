@@ -6,9 +6,15 @@ from PIL import Image
 import cv2
 from ..server_wrapper import ServerMixin, host_model, send_request, str_to_image
 
+_LAVIS_IMPORT_ERROR: Optional[ModuleNotFoundError] = None
+
 try:
     from lavis.models import load_model_and_preprocess
 except ModuleNotFoundError:
+    _LAVIS_IMPORT_ERROR = ModuleNotFoundError(
+        "lavis is not installed. Install salesforce-lavis before starting the "
+        "BLIP2 server."
+    )
     print("Could not import lavis. This is OK if you are only using the client.")
 
 
@@ -21,6 +27,8 @@ class BLIP2ITM:
         model_type: str = "pretrain",
         device: Optional[Any] = None,
     ) -> None:
+        if _LAVIS_IMPORT_ERROR is not None:
+            raise _LAVIS_IMPORT_ERROR
         if device is None:
             device = torch.device("cuda") if torch.cuda.is_available() else "cpu"
 

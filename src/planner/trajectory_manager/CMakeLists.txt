@@ -1,8 +1,10 @@
 cmake_minimum_required(VERSION 3.0.2)
 project(trajectory_manager)
 
-set(CMAKE_CXX_FLAGS "-std=c++14")
 set(CMAKE_BUILD_TYPE "Release")
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -Wall -fPIC")
 
 find_package(catkin REQUIRED COMPONENTS
@@ -37,7 +39,6 @@ catkin_package(
   INCLUDE_DIRS include
   LIBRARIES trajectory_manager
   CATKIN_DEPENDS path_searching geometry_msgs plan_env roscpp sensor_msgs std_msgs visualization_msgs message_runtime
-  DEPENDS system_lib
 )
 
 
@@ -52,6 +53,9 @@ include_directories(
 add_executable(traj_server
   src/traj_server.cpp
   src/mpc.cpp
+)
+set_target_properties(traj_server PROPERTIES
+  LINK_FLAGS "-Wl,--copy-dt-needed-entries"
 )
 target_link_libraries(traj_server
   ${catkin_LIBRARIES}

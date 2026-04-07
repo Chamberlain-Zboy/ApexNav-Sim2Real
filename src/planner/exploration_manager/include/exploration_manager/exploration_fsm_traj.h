@@ -66,7 +66,7 @@ constexpr double SAMPLE_NUM = 10.0;
 // Visualization / robot marker
 constexpr double VIS_SCALE_FACTOR = 1.8;
 constexpr double ROBOT_HEIGHT = 0.15;
-constexpr double ROBOT_RADIUS = 0.18;
+constexpr double ROBOT_RADIUS = 0.16;
 }  // namespace FSMConstantsReal
 
 class FastPlannerManager;
@@ -131,6 +131,10 @@ private:
   
   /* Trajectory execution status */
   // Trajectory state is tracked in fd_->static_state_
+  bool auto_start_vln_{false};
+  double auto_start_delay_{1.0};
+  ros::Time wait_trigger_start_time_;
+  bool wait_trigger_started_{false};
 
   /* Exploration Planner */
   TrajPlannerResult callTrajectoryPlanner();

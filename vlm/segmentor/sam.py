@@ -13,9 +13,15 @@ from ..server_wrapper import (
     str_to_image,
 )
 
+_MOBILE_SAM_IMPORT_ERROR: Optional[ModuleNotFoundError] = None
+
 try:
     from mobile_sam import SamPredictor, sam_model_registry
 except ModuleNotFoundError:
+    _MOBILE_SAM_IMPORT_ERROR = ModuleNotFoundError(
+        "mobile_sam is not installed. Install the MobileSAM dependency before "
+        "starting the MobileSAM server."
+    )
     print("Could not import mobile_sam. This is OK if you are only using the client.")
 
 
@@ -26,6 +32,8 @@ class MobileSAM:
         model_type: str = "vit_t",
         device: Optional[Any] = None,
     ) -> None:
+        if _MOBILE_SAM_IMPORT_ERROR is not None:
+            raise _MOBILE_SAM_IMPORT_ERROR
         if device is None:
             device = torch.device("cuda") if torch.cuda.is_available() else "cpu"
         self.device = device
