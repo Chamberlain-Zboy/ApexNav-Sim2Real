@@ -15,14 +15,116 @@ fi
 
 source "${DEVEL_SETUP}"
 
+CAMERA_INFO_TOPIC="${CAMERA_INFO_TOPIC:-/camera/aligned_depth_to_color/camera_info}"
+AUTO_CAMERA_INTRINSICS="${AUTO_CAMERA_INTRINSICS:-true}"
+ODOM_TOPIC="${ODOM_TOPIC:-/apexnav/odom}"
+SENSOR_POSE_TOPIC="${SENSOR_POSE_TOPIC:-/apexnav/sensor_pose}"
+DEPTH_TOPIC="${DEPTH_TOPIC:-/camera/aligned_depth_to_color/image_raw}"
+CMD_VEL_TOPIC="${CMD_VEL_TOPIC:-/cmd_vel}"
+TOPIC_READY_TIMEOUT="${TOPIC_READY_TIMEOUT:-5.0}"
+FILTER_MIN_HEIGHT="${FILTER_MIN_HEIGHT:-0.05}"
+FILTER_MAX_HEIGHT="${FILTER_MAX_HEIGHT:-1.50}"
+FRONTIER_CLUSTER_MIN="${FRONTIER_CLUSTER_MIN:-2}"
+FRONTIER_MIN_CONTAIN_UNKNOWN="${FRONTIER_MIN_CONTAIN_UNKNOWN:-8}"
+USE_CAMERA_HEIGHT_FLOOR="${USE_CAMERA_HEIGHT_FLOOR:-true}"
+CAMERA_HEIGHT_FROM_FLOOR="${CAMERA_HEIGHT_FROM_FLOOR:-0.32}"
+FRONTIER_SUCCESS_DIST="${FRONTIER_SUCCESS_DIST:-0.25}"
+FRONTIER_SEARCH_MAX_TIME="${FRONTIER_SEARCH_MAX_TIME:-0.12}"
+FRONTIER_RELAXED_SUCCESS_DIST="${FRONTIER_RELAXED_SUCCESS_DIST:-0.35}"
+FRONTIER_RELAXED_SEARCH_MAX_TIME="${FRONTIER_RELAXED_SEARCH_MAX_TIME:-0.25}"
+FRONTIER_COST_SEARCH_MAX_TIME="${FRONTIER_COST_SEARCH_MAX_TIME:-0.05}"
+FRONTIER_ALLOW_UNKNOWN="${FRONTIER_ALLOW_UNKNOWN:-true}"
+OBJECT_MIN_OBSERVATION_NUM="${OBJECT_MIN_OBSERVATION_NUM:-1}"
+MIN_OBJECT_CAMERA_PITCH="${MIN_OBJECT_CAMERA_PITCH:-0.0}"
+REAL_RECORD_TRIGGER_ENABLED="${REAL_RECORD_TRIGGER_ENABLED:-true}"
+
+record_session_id=""
+record_session_notified="false"
+
+cleanup_record_session() {
+  if [[ "${record_session_notified}" == "true" ]]; then
+    TARGET_LABEL="${TARGET_LABEL:-potted plant}" \
+      "${SCRIPT_DIR}/notify_record_real.sh" stop "${record_session_id}" "$$" || true
+  fi
+}
+
+if [[ "${AUTO_CAMERA_INTRINSICS}" == "true" ]]; then
+  if ! eval "$("${SCRIPT_DIR}/resolve_camera_intrinsics.py" --topic "${CAMERA_INFO_TOPIC}" --timeout "${CAMERA_INFO_TIMEOUT:-5.0}")"; then
+    echo "[error] Failed to auto-resolve camera intrinsics from ${CAMERA_INFO_TOPIC}." >&2
+    echo "[hint] Make sure the aligned depth camera_info topic is publishing before starting terminal 3." >&2
+    exit 1
+  fi
+
+  echo "[ok] Camera intrinsics loaded from ${CAMERA_INFO_TOPIC}" >&2
+  echo "     fx=${CAMERA_FX}, fy=${CAMERA_FY}, cx=${CAMERA_CX}, cy=${CAMERA_CY}" >&2
+fi
+
+if [[ -z "${MAP_SKIP_PIXEL:-}" ]]; then
+  camera_width="${CAMERA_WIDTH:-0}"
+  if [[ "${camera_width}" =~ ^[0-9]+$ ]] && (( camera_width >= 1280 )); then
+    MAP_SKIP_PIXEL=2
+  else
+    MAP_SKIP_PIXEL=1
+  fi
+fi
+
+echo "[ok] Map depth sampling skip_pixel=${MAP_SKIP_PIXEL}" >&2
+echo "[ok] Real-world map filters: min_height=${FILTER_MIN_HEIGHT}, max_height=${FILTER_MAX_HEIGHT}, frontier_cluster_min=${FRONTIER_CLUSTER_MIN}, frontier_min_unknown=${FRONTIER_MIN_CONTAIN_UNKNOWN}" >&2
+echo "[ok] Floor estimate: use_camera_height_floor=${USE_CAMERA_HEIGHT_FLOOR}, camera_height_from_floor=${CAMERA_HEIGHT_FROM_FLOOR}" >&2
+echo "[ok] Frontier search: success_dist=${FRONTIER_SUCCESS_DIST}, max_time=${FRONTIER_SEARCH_MAX_TIME}, relaxed_success_dist=${FRONTIER_RELAXED_SUCCESS_DIST}, relaxed_max_time=${FRONTIER_RELAXED_SEARCH_MAX_TIME}, cost_max_time=${FRONTIER_COST_SEARCH_MAX_TIME}, allow_unknown=${FRONTIER_ALLOW_UNKNOWN}" >&2
+echo "[ok] Object mode: min_observation_num=${OBJECT_MIN_OBSERVATION_NUM}, min_object_camera_pitch=${MIN_OBJECT_CAMERA_PITCH}" >&2
+
+if ! "${SCRIPT_DIR}/wait_for_ros_message.py" --topic "${ODOM_TOPIC}" --timeout "${TOPIC_READY_TIMEOUT}" --label "odom"; then
+  echo "[hint] Terminal 2 (run_go2_platform_bridge_real.sh) is likely not running, crashed, or not connected to /Odometry." >&2
+  exit 1
+fi
+
+if ! "${SCRIPT_DIR}/wait_for_ros_message.py" --topic "${SENSOR_POSE_TOPIC}" --timeout "${TOPIC_READY_TIMEOUT}" --label "sensor pose"; then
+  echo "[hint] /apexnav/sensor_pose depends on camera TF resolution in run_go2_platform_bridge_real.sh." >&2
+  echo "[hint] Check whether TF camera_link -> camera_color_optical_frame exists on the GO2 side." >&2
+  exit 1
+fi
+
+if ! "${SCRIPT_DIR}/wait_for_ros_message.py" --topic "${DEPTH_TOPIC}" --timeout "${TOPIC_READY_TIMEOUT}" --label "depth image"; then
+  echo "[hint] RealSense aligned depth is not arriving. Check the GO2-side realsense launch and topic names." >&2
+  exit 1
+fi
+
+if [[ "${REAL_RECORD_TRIGGER_ENABLED}" == "true" ]]; then
+  record_session_id="${REAL_RECORD_SESSION_ID:-$(date +%Y%m%d_%H%M%S)_$$}"
+  if TARGET_LABEL="${TARGET_LABEL:-potted plant}" \
+    "${SCRIPT_DIR}/notify_record_real.sh" start "${record_session_id}" "$$"; then
+    record_session_notified="true"
+    trap cleanup_record_session EXIT
+    echo "[ok] Auto-record session armed: ${record_session_id}" >&2
+  else
+    echo "[warn] Failed to notify run_record_real.sh. Continue without auto-record." >&2
+  fi
+fi
+
 roslaunch exploration_manager exploration_traj_real.launch \
   target_label:="${TARGET_LABEL:-potted plant}" \
   auto_start_vln:="${AUTO_START_VLN:-true}" \
-  auto_start_delay:="${AUTO_START_DELAY:-1.0}" \
-  odom_topic:="${ODOM_TOPIC:-/apexnav/odom}" \
-  sensor_pose_topic:="${SENSOR_POSE_TOPIC:-/apexnav/sensor_pose}" \
-  depth_topic:="${DEPTH_TOPIC:-/camera/aligned_depth_to_color/image_raw}" \
-  cmd_vel_topic:="${CMD_VEL_TOPIC:-/cmd_vel}" \
+  auto_start_delay:="${AUTO_START_DELAY:-5.0}" \
+  map_skip_pixel:="${MAP_SKIP_PIXEL}" \
+  filter_min_height:="${FILTER_MIN_HEIGHT}" \
+  filter_max_height:="${FILTER_MAX_HEIGHT}" \
+  use_camera_height_floor:="${USE_CAMERA_HEIGHT_FLOOR}" \
+  camera_height_from_floor:="${CAMERA_HEIGHT_FROM_FLOOR}" \
+  frontier_cluster_min:="${FRONTIER_CLUSTER_MIN}" \
+  frontier_min_contain_unknown:="${FRONTIER_MIN_CONTAIN_UNKNOWN}" \
+  frontier_success_dist:="${FRONTIER_SUCCESS_DIST}" \
+  frontier_search_max_time:="${FRONTIER_SEARCH_MAX_TIME}" \
+  frontier_relaxed_success_dist:="${FRONTIER_RELAXED_SUCCESS_DIST}" \
+  frontier_relaxed_search_max_time:="${FRONTIER_RELAXED_SEARCH_MAX_TIME}" \
+  frontier_cost_search_max_time:="${FRONTIER_COST_SEARCH_MAX_TIME}" \
+  frontier_allow_unknown:="${FRONTIER_ALLOW_UNKNOWN}" \
+  object_min_observation_num:="${OBJECT_MIN_OBSERVATION_NUM}" \
+  min_object_camera_pitch:="${MIN_OBJECT_CAMERA_PITCH}" \
+  odom_topic:="${ODOM_TOPIC}" \
+  sensor_pose_topic:="${SENSOR_POSE_TOPIC}" \
+  depth_topic:="${DEPTH_TOPIC}" \
+  cmd_vel_topic:="${CMD_VEL_TOPIC}" \
   camera_fx:="${CAMERA_FX:-304.08868408203125}" \
   camera_fy:="${CAMERA_FY:-304.0729675292969}" \
   camera_cx:="${CAMERA_CX:-216.03964233398438}" \

@@ -5,7 +5,22 @@
   <arg name="is_real_world" default="true"/>
   <arg name="target_label" default="potted plant"/>
   <arg name="auto_start_vln" default="true"/>
-  <arg name="auto_start_delay" default="1.0"/>
+  <arg name="auto_start_delay" default="5.0"/>
+  <arg name="map_skip_pixel" default="1"/>
+  <arg name="filter_min_height" default="0.05"/>
+  <arg name="filter_max_height" default="1.5"/>
+  <arg name="use_camera_height_floor" default="true"/>
+  <arg name="camera_height_from_floor" default="0.32"/>
+  <arg name="frontier_cluster_min" default="2"/>
+  <arg name="frontier_min_contain_unknown" default="8"/>
+  <arg name="frontier_success_dist" default="0.25"/>
+  <arg name="frontier_search_max_time" default="0.12"/>
+  <arg name="frontier_relaxed_success_dist" default="0.35"/>
+  <arg name="frontier_relaxed_search_max_time" default="0.25"/>
+  <arg name="frontier_cost_search_max_time" default="0.05"/>
+  <arg name="frontier_allow_unknown" default="true"/>
+  <arg name="object_min_observation_num" default="1"/>
+  <arg name="min_object_camera_pitch" default="0.0"/>
 
   <arg name="odom_topic" default="/apexnav/odom"/>
   <arg name="sensor_pose_topic" default="/apexnav/sensor_pose"/>
@@ -28,10 +43,24 @@
     <arg name="cy_" value="$(arg camera_cy)"/>
     <arg name="fx_" value="$(arg camera_fx)"/>
     <arg name="fy_" value="$(arg camera_fy)"/>
+    <arg name="auto_start_vln_" value="$(arg auto_start_vln)"/>
+    <arg name="auto_start_delay_" value="$(arg auto_start_delay)"/>
+    <arg name="skip_pixel_" value="$(arg map_skip_pixel)"/>
+    <arg name="filter_min_height_" value="$(arg filter_min_height)"/>
+    <arg name="filter_max_height_" value="$(arg filter_max_height)"/>
+    <arg name="use_camera_height_floor_" value="$(arg use_camera_height_floor)"/>
+    <arg name="camera_height_from_floor_" value="$(arg camera_height_from_floor)"/>
+    <arg name="frontier_cluster_min_" value="$(arg frontier_cluster_min)"/>
+    <arg name="frontier_min_contain_unknown_" value="$(arg frontier_min_contain_unknown)"/>
+    <arg name="frontier_success_dist_" value="$(arg frontier_success_dist)"/>
+    <arg name="frontier_search_max_time_" value="$(arg frontier_search_max_time)"/>
+    <arg name="frontier_relaxed_success_dist_" value="$(arg frontier_relaxed_success_dist)"/>
+    <arg name="frontier_relaxed_search_max_time_" value="$(arg frontier_relaxed_search_max_time)"/>
+    <arg name="frontier_cost_search_max_time_" value="$(arg frontier_cost_search_max_time)"/>
+    <arg name="frontier_allow_unknown_" value="$(arg frontier_allow_unknown)"/>
+    <arg name="object_min_observation_num_" value="$(arg object_min_observation_num)"/>
+    <arg name="min_object_camera_pitch_" value="$(arg min_object_camera_pitch)"/>
   </include>
-
-  <param name="fsm/auto_start_vln" value="$(arg auto_start_vln)" type="bool"/>
-  <param name="fsm/auto_start_delay" value="$(arg auto_start_delay)" type="double"/>
 
   <node pkg="trajectory_manager" name="traj_server_node" type="traj_server" output="screen">
     <rosparam file="$(find trajectory_manager)/config/control_param.yaml" command="load" />

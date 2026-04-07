@@ -48,7 +48,16 @@ def transform_points(T_world_sensor, points_sensor):
     return transformed[:, :3]
 
 
-def extract_object_cloud_optical_frame(depth_m, object_mask, fx, fy, cx, cy):
+def extract_object_cloud_optical_frame(
+    depth_m,
+    object_mask,
+    fx,
+    fy,
+    cx,
+    cy,
+    max_points=6000,
+    sample_stride=0,
+):
     """
     Extract 3D points in the ROS optical frame:
     x right, y down, z forward.
@@ -59,6 +68,16 @@ def extract_object_cloud_optical_frame(depth_m, object_mask, fx, fy, cx, cy):
     v, u = np.where(final_mask > 0)
     if len(v) == 0:
         return np.empty((0, 3), dtype=np.float32)
+
+    if sample_stride <= 0:
+        sample_stride = max(1, int(round(max(depth_m.shape[:2]) / 640.0)))
+    if sample_stride > 1:
+        v = v[::sample_stride]
+        u = u[::sample_stride]
+    if max_points > 0 and len(v) > max_points:
+        keep = np.linspace(0, len(v) - 1, num=max_points, dtype=np.int32)
+        v = v[keep]
+        u = u[keep]
 
     z = depth_m[v, u]
     valid = np.isfinite(z) & (z > 1e-6)
@@ -88,6 +107,19 @@ class RealWorldNode:
         self.depth_topic = rospy.get_param(
             "~depth_topic", "/camera/aligned_depth_to_color/image_raw"
         )
+        self.sync_queue_size = int(rospy.get_param("~sync_queue_size", 3))
+        self.sync_slop = float(rospy.get_param("~sync_slop", 0.12))
+        self.detect_min_interval = float(rospy.get_param("~detect_min_interval", 0.0))
+        self.value_min_interval = float(rospy.get_param("~value_min_interval", 0.5))
+        self.max_object_points = int(rospy.get_param("~max_object_points", 6000))
+        self.object_mask_stride = int(rospy.get_param("~object_mask_stride", 0))
+        self.detector_confidence_threshold = float(
+            rospy.get_param(
+                "~detector_confidence_threshold",
+                self.config.detector.get("object_confidence_threshold", 0.5),
+            )
+        )
+        self.log_detection_summary = bool(rospy.get_param("~log_detection_summary", True))
 
         cfg_ds = self.config.habitat.simulator.agents.main_agent.sim_sensors.depth_sensor
         self.camera_min_depth = float(cfg_ds.min_depth)
@@ -134,8 +166,8 @@ class RealWorldNode:
         # )
         self.sync_detect = message_filters.ApproximateTimeSynchronizer(
             [self.rgb_sub_, self.depth_sub_, self.sensor_pose_sub_],
-            queue_size=5,
-            slop=0.1,
+            queue_size=self.sync_queue_size,
+            slop=self.sync_slop,
         )
         self.sync_detect.registerCallback(self.sync_detect_callback)
 
@@ -148,8 +180,8 @@ class RealWorldNode:
         # )
         self.sync_value = message_filters.ApproximateTimeSynchronizer(
             [self.rgb_sub_, self.depth_sub_, self.sensor_pose_sub_],
-            queue_size=5,
-            slop=0.1,
+            queue_size=self.sync_queue_size,
+            slop=self.sync_slop,
         )
         self.sync_value.registerCallback(self.sync_value_callback)
 
@@ -161,6 +193,8 @@ class RealWorldNode:
         # until the previous one finished (rate adapts to available compute)
         self.processing_detect = False
         self.processing_value = False
+        self.last_detect_time = 0.0
+        self.last_value_time = 0.0
 
         # LLM config (used when label is provided via topic)
         llm_cfg = self.config.llm
@@ -179,11 +213,25 @@ class RealWorldNode:
         rospy.Subscriber("/detector/label", String, self.label_callback, queue_size=1)
 
         rospy.Timer(rospy.Duration(1.0), self.publish_confidence_threshold)
+        rospy.loginfo(
+            "RealWorldNode performance config: sync_queue=%d slop=%.3f detect_min_interval=%.3f "
+            "value_min_interval=%.3f max_object_points=%d object_mask_stride=%d",
+            self.sync_queue_size,
+            self.sync_slop,
+            self.detect_min_interval,
+            self.value_min_interval,
+            self.max_object_points,
+            self.object_mask_stride,
+        )
 
     def sync_detect_callback(self, rgb_msg, depth_msg, sensor_pose_msg):
         # If a detect run is already in progress, skip this invocation.
         if self.processing_detect:
             return
+        now = rospy.get_time()
+        if self.detect_min_interval > 0.0 and now - self.last_detect_time < self.detect_min_interval:
+            return
+        self.last_detect_time = now
         self.processing_detect = True
         try:
             rgb_cv = self.bridge.imgmsg_to_cv2(rgb_msg, desired_encoding="rgb8")
@@ -216,6 +264,28 @@ class RealWorldNode:
                 self.label, rgb_cv, self.config.detector, self.llm_answer
             )
 
+            if self.log_detection_summary:
+                target_scores = [
+                    float(score)
+                    for score, label_idx in zip(score_list, label_list)
+                    if label_idx == 0
+                ]
+                if target_scores:
+                    score_text = ", ".join(f"{score:.2f}" for score in target_scores[:5])
+                    rospy.loginfo_throttle(
+                        1.0,
+                        "detect: target=%s hits=%d scores=[%s]",
+                        self.label,
+                        len(target_scores),
+                        score_text,
+                    )
+                else:
+                    rospy.loginfo_throttle(
+                        2.0,
+                        "detect: target=%s no target detection in current frame",
+                        self.label,
+                    )
+
             T_world_sensor = pose_msg_to_matrix(sensor_pose_msg)
 
             obj_point_cloud_list = []
@@ -227,6 +297,8 @@ class RealWorldNode:
                     self.fy,
                     self.cx,
                     self.cy,
+                    max_points=self.max_object_points,
+                    sample_stride=self.object_mask_stride,
                 )
 
                 if local_cloud.shape[0] == 0:
@@ -264,6 +336,10 @@ class RealWorldNode:
         # If a value run is already in progress, skip this invocation.
         if self.processing_value:
             return
+        now = rospy.get_time()
+        if self.value_min_interval > 0.0 and now - self.last_value_time < self.value_min_interval:
+            return
+        self.last_value_time = now
         self.processing_value = True
         try:
             stamp = rgb_msg.header.stamp
@@ -320,7 +396,7 @@ class RealWorldNode:
 
     def publish_confidence_threshold(self, event):
         confidence_threshold_msg = Float64()
-        confidence_threshold_msg.data = 0.5
+        confidence_threshold_msg.data = self.detector_confidence_threshold
         self.confidence_threshold_pub_.publish(confidence_threshold_msg)
 
     def run(self):

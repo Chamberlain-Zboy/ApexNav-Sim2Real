@@ -41,10 +41,36 @@ void MapROS::init()
 
 
   // Handle Habitat simulator vs real-world configuration
-  bool is_real_world;
-  node_.param("is_real_world", is_real_world, false);
+  node_.param("is_real_world", is_real_world_, false);
+  double sync_max_interval = is_real_world_ ? 0.20 : 0.01;
+  node_.param("map_ros/sync_max_interval", sync_max_interval, sync_max_interval);
+  double default_obstacle_filter_radius = is_real_world_ ? 0.25 : 0.30;
+  int default_obstacle_filter_min_neighbors = is_real_world_ ? 6 : 35;
+  double default_ground_filter_radius = is_real_world_ ? 0.21 : 0.21;
+  int default_ground_filter_min_neighbors = is_real_world_ ? 8 : 40;
+  node_.param(
+      "map_ros/use_camera_height_floor", use_camera_height_floor_, is_real_world_);
+  node_.param(
+      "map_ros/camera_height_from_floor",
+      camera_height_from_floor_,
+      is_real_world_ ? 0.32 : 0.0);
+  node_.param(
+      "map_ros/obstacle_filter_radius", obstacle_filter_radius_, default_obstacle_filter_radius);
+  node_.param(
+      "map_ros/obstacle_filter_min_neighbors",
+      obstacle_filter_min_neighbors_,
+      default_obstacle_filter_min_neighbors);
+  node_.param("map_ros/ground_filter_radius", ground_filter_radius_, default_ground_filter_radius);
+  node_.param(
+      "map_ros/ground_filter_min_neighbors",
+      ground_filter_min_neighbors_,
+      default_ground_filter_min_neighbors);
+  node_.param(
+      "map_ros/min_object_camera_pitch",
+      min_object_camera_pitch_,
+      is_real_world_ ? 0.0 : 1.5);
 
-  if (!is_real_world) {
+  if (!is_real_world_) {
     // Override depth parameters with Habitat simulator settings
     double habitat_max_depth, habitat_min_depth;
     node_.param("/habitat/simulator/agents/main_agent/sim_sensors/depth_sensor/max_depth",
@@ -111,13 +137,18 @@ void MapROS::init()
 
   sync_image_pose_.reset(new message_filters::Synchronizer<MapROS::SyncPolicyImagePose>(
       MapROS::SyncPolicyImagePose(20), *depth_sub_, *pose_sub_));
-  sync_image_pose_->setMaxIntervalDuration(ros::Duration(0.01));  // Set maximum temporal offset
+  sync_image_pose_->setMaxIntervalDuration(ros::Duration(sync_max_interval));
   sync_image_pose_->registerCallback(boost::bind(&MapROS::depthPoseCallback, this, _1, _2));
+  ROS_INFO("[MapROS] depth/pose sync max interval: %.3f s", sync_max_interval);
 
   // Initialize object tracking variables
   continue_over_depth_count_ = -1;
   itm_score_ = -1.0;
   map_start_time_ = ros::Time::now();
+  object_summary_target_count_ = 0;
+  object_summary_kept_target_count_ = 0;
+  object_summary_kept_target_points_ = 0;
+  object_summary_over_depth_target_points_ = 0;
 }
 
 void MapROS::visCallback(const ros::TimerEvent& e)
@@ -154,14 +185,21 @@ void MapROS::detectedObjectCloudCallback(const plan_env::MultipleMasksWithConfid
 
   auto t1 = ros::Time::now();
 
-  // Check camera orientation - only process when looking down (for better object detection)
+  // In simulation the camera is often expected to look downward.
+  // In real-world deployment the camera is typically forward-facing, so the default
+  // pitch gate is disabled to allow target approach from normal viewpoints.
   Eigen::Vector3d euler =
       camera_q_.toRotationMatrix().eulerAngles(2, 1, 0);  // ZYX order: yaw, roll, pitch
   if (euler[2] < 0)
     euler[2] += M_PI;
   double camera_pitch = euler[2];
-  if (camera_pitch < 1.5)  // Skip if camera not tilted down enough
+  if (camera_pitch < min_object_camera_pitch_) {
+    ROS_WARN_THROTTLE(1.0,
+        "[MapROS] Skip object cloud update due to camera pitch %.2f < min %.2f",
+        camera_pitch,
+        min_object_camera_pitch_);
     return;
+  }
 
   // Backup previous over-depth object cloud for consistency tracking
   auto last_over_depth_cloud =
@@ -173,12 +211,18 @@ void MapROS::detectedObjectCloudCallback(const plan_env::MultipleMasksWithConfid
   PointCloud3D::Ptr all_object_cloud(new PointCloud3D());
   PointCloud3D::Ptr filtered_all_object_cloud(new PointCloud3D());
   vector<DetectedObject> detected_objects;
+  object_summary_target_count_ = 0;
+  object_summary_kept_target_count_ = 0;
+  object_summary_kept_target_points_ = 0;
+  object_summary_over_depth_target_points_ = 0;
 
   // Process each detected object in the message
   for (int i = 0; i < (int)msg->confidence_scores.size(); i++) {
     auto cloud = msg->point_clouds[i];
     auto confidence_score = msg->confidence_scores[i];
     auto label = msg->label_indices[i];
+    if (label == 0)
+      object_summary_target_count_++;
 
     PointCloud3D::Ptr single_object_cloud(new PointCloud3D());
     pcl::fromROSMsg(cloud, *single_object_cloud);
@@ -196,8 +240,10 @@ void MapROS::detectedObjectCloudCallback(const plan_env::MultipleMasksWithConfid
       Eigen::Vector3d object_pt3d = Eigen::Vector3d(object_pt.x, object_pt.y, object_pt.z);
       if ((object_pt3d - camera_pos_).norm() > depth_filter_maxdist_ - 0.10) {
         // Store over-depth points for target objects (label == 0) for tracking consistency
-        if (label == 0)
+        if (label == 0) {
           over_depth_object_cloud->points.push_back(object_pt);
+          object_summary_over_depth_target_points_++;
+        }
         continue;
       }
       tmp_object_cloud->points.push_back(object_pt);
@@ -227,6 +273,10 @@ void MapROS::detectedObjectCloudCallback(const plan_env::MultipleMasksWithConfid
 
     // Accumulate filtered object data
     *filtered_all_object_cloud += *single_object_cloud;
+    if (label == 0) {
+      object_summary_kept_target_count_++;
+      object_summary_kept_target_points_ += single_object_cloud->points.size();
+    }
     DetectedObject detected_object;
     detected_object.cloud = single_object_cloud;
     detected_object.score = confidence_score;
@@ -255,6 +305,13 @@ void MapROS::detectedObjectCloudCallback(const plan_env::MultipleMasksWithConfid
   // *map_->object_map2d_->all_object_clouds_ = *filtered_all_object_cloud;
   vector<int> detected_object_cluster_ids;
   map_->inputObjectCloud2D(detected_objects, detected_object_cluster_ids);
+  ROS_INFO_THROTTLE(1.0,
+      "[MapROS Object] target_msg=%d kept_target_clouds=%d kept_target_points=%zu over_depth_target_points=%zu total_detected_objects=%zu",
+      object_summary_target_count_,
+      object_summary_kept_target_count_,
+      object_summary_kept_target_points_,
+      object_summary_over_depth_target_points_,
+      detected_objects.size());
 
   // Optional: Log detected object IDs for debugging
   // for (auto object_id : detected_object_cluster_ids)
@@ -391,6 +448,15 @@ void MapROS::depthPoseCallback(
 
   processDepthImage();
   filterPointCloudToXY();
+
+  ROS_WARN_THROTTLE(
+      1.0,
+      "[MapROS] depth_cloud=%zu filtered_depth_cloud2d=%zu camera_z=%.3f filter_z=[%.2f, %.2f]",
+      depth_cloud_->points.size(),
+      filtered_depth_cloud2d_->points.size(),
+      camera_pos_(2),
+      filter_min_height_,
+      filter_max_height_);
 
   // ROS_WARN_THROTTLE(1.0, "[depthPoseCallback] filtered_depth_cloud2d size=%zu",
   //                   filtered_depth_cloud2d_->points.size());
@@ -582,7 +648,13 @@ void MapROS::filterPointCloudToXY()
 {
   // Default ground height assumption (currently set to 0)
   double cur_floor_height = 0.0;
+  if (use_camera_height_floor_) {
+    cur_floor_height = camera_pos_(2) - camera_height_from_floor_;
+  }
   double virtual_ground = virtual_ground_height_;
+  const double under_ground_z = cur_floor_height + virtual_ground;
+  const double obstacle_min_z = cur_floor_height + filter_min_height_;
+  const double obstacle_max_z = cur_floor_height + filter_max_height_;
 
   auto t1 = ros::Time::now();
   PointCloud3D::Ptr filtered_cloud_3d(new PointCloud3D());
@@ -606,21 +678,26 @@ void MapROS::filterPointCloudToXY()
     pt.z = down_depth_cloud_3d->points[i].z;
 
     // Points below virtual ground (for virtual ground generation)
-    if (down_depth_cloud_3d->points[i].z < cur_floor_height + virtual_ground)
+    if (down_depth_cloud_3d->points[i].z < under_ground_z)
       under_ground_cloud_3d->points.push_back(pt);
     // Points in obstacle height range
-    else if (down_depth_cloud_3d->points[i].z > cur_floor_height + filter_min_height_ &&
-             down_depth_cloud_3d->points[i].z < cur_floor_height + filter_max_height_)
+    else if (
+        down_depth_cloud_3d->points[i].z > obstacle_min_z &&
+        down_depth_cloud_3d->points[i].z < obstacle_max_z)
       filtered_cloud_3d->points.push_back(pt);
   }
+
+  const size_t obstacle_candidate_count = filtered_cloud_3d->points.size();
+  const size_t under_ground_candidate_count = under_ground_cloud_3d->points.size();
 
   pcl::RadiusOutlierRemoval<Point3D> outrem;
 
   // Remove outliers from obstacle points (handles noisy depth data from datasets)
-  if (!filtered_cloud_3d->points.empty()) {
+  if ((int)filtered_cloud_3d->points.size() >= obstacle_filter_min_neighbors_ &&
+      obstacle_filter_radius_ > 0.0) {
     outrem.setInputCloud(filtered_cloud_3d);
-    outrem.setRadiusSearch(0.3);         // Search radius for neighbors
-    outrem.setMinNeighborsInRadius(35);  // Minimum neighbor threshold
+    outrem.setRadiusSearch(obstacle_filter_radius_);
+    outrem.setMinNeighborsInRadius(obstacle_filter_min_neighbors_);
     outrem.filter(*filtered_cloud_3d);
   }
 
@@ -635,10 +712,11 @@ void MapROS::filterPointCloudToXY()
   }
 
   // Remove outliers from under-ground points (handles noisy depth data)
-  if (!under_ground_cloud_3d->points.empty()) {
+  if ((int)under_ground_cloud_3d->points.size() >= ground_filter_min_neighbors_ &&
+      ground_filter_radius_ > 0.0) {
     outrem.setInputCloud(under_ground_cloud_3d);
-    outrem.setRadiusSearch(0.21);        // Smaller search radius for ground points
-    outrem.setMinNeighborsInRadius(40);  // Higher neighbor threshold
+    outrem.setRadiusSearch(ground_filter_radius_);
+    outrem.setMinNeighborsInRadius(ground_filter_min_neighbors_);
     outrem.filter(*under_ground_cloud_3d);
   }
 
@@ -656,7 +734,7 @@ void MapROS::filterPointCloudToXY()
       Eigen::Vector2d ground_pos;
 
       // Interpolate ray from camera to point, finding intersection with virtual ground
-      if (interpolateLineAtZ(pt_pos, camera_pos_, cur_floor_height + virtual_ground, ground_pos)) {
+      if (interpolateLineAtZ(pt_pos, camera_pos_, under_ground_z, ground_pos)) {
         // Point2D pt_xy;
         // pt_xy.x = ground_pos(0);
         // pt_xy.y = ground_pos(1);
@@ -668,6 +746,21 @@ void MapROS::filterPointCloudToXY()
   }
 
   double filter_time = (ros::Time::now() - t1).toSec();
+  ROS_WARN_THROTTLE(
+      1.0,
+      "[MapROS Filter] depth_cloud=%zu voxel=%zu floor_z=%.3f keep_z=[%.2f, %.2f] height_kept=%zu after_outlier=%zu under_ground=%zu camera_z=%.3f under_ground_z=%.3f outlier(radius=%.2f,min_neighbors=%d)",
+      depth_cloud_->points.size(),
+      down_depth_cloud_3d->points.size(),
+      cur_floor_height,
+      obstacle_min_z,
+      obstacle_max_z,
+      obstacle_candidate_count,
+      filtered_depth_cloud2d_->points.size(),
+      under_ground_candidate_count,
+      camera_pos_(2),
+      under_ground_z,
+      obstacle_filter_radius_,
+      obstacle_filter_min_neighbors_);
   ROS_WARN_COND(filter_time > 0.1, "Filter point cloud time maybe a little long = %.3f ms",
       filter_time * 1000);
 }

@@ -27,7 +27,18 @@ void ExplorationFSMReal::init(ros::NodeHandle& nh)
   nh.param("fsm/replan_frontier_change_delay", fp_->replan_frontier_change_delay_, 0.5);
   nh.param("fsm/replan_timeout", fp_->replan_timeout_, 2.0);
   nh.param("fsm/auto_start_vln", auto_start_vln_, false);
-  nh.param("fsm/auto_start_delay", auto_start_delay_, 1.0);
+  nh.param("fsm/auto_start_delay", auto_start_delay_, 5.0);
+  nh.param("fsm/no_frontier_retry_window", no_frontier_retry_window_, 20.0);
+  nh.param("fsm/no_frontier_retry_interval", no_frontier_retry_interval_, 1.0);
+  nh.param("fsm/no_frontier_retry_limit", no_frontier_retry_limit_, 20);
+  nh.param("fsm/local_target_distance", local_target_distance_, 1.2);
+  nh.param("fsm/local_target_distance_min", local_target_distance_min_, 0.45);
+  nh.param("fsm/local_target_distance_step", local_target_distance_step_, 0.25);
+  nh.param("fsm/max_start_speed_for_planning", max_start_speed_for_planning_, 0.20);
+  nh.param("fsm/odom_traj_far_threshold", odom_traj_far_threshold_, 0.45);
+  nh.param("fsm/odom_traj_far_threshold_initial", odom_traj_far_threshold_initial_, 0.90);
+  nh.param("fsm/odom_traj_far_grace_time", odom_traj_far_grace_time_, 0.80);
+  nh.param("fsm/odom_traj_far_count_limit", odom_traj_far_count_limit_, 3);
 
   /* ROS Timer */
   exec_timer_ = nh.createTimer(
@@ -71,7 +82,15 @@ void ExplorationFSMReal::FSMCallback(const ros::TimerEvent& e)
     case RealFSM::State::INIT: {
       // Wait for odometry and target confidence threshold
       if (!fd_->have_odom_ || !fd_->have_confidence_) {
-        ROS_WARN_THROTTLE(1.0, "[Real] No odom || No target confidence threshold.");
+        if (!fd_->have_odom_ && !fd_->have_confidence_) {
+          ROS_WARN_THROTTLE(1.0, "[Real] Missing odom and detector confidence threshold.");
+        }
+        else if (!fd_->have_odom_) {
+          ROS_WARN_THROTTLE(1.0, "[Real] Missing odom.");
+        }
+        else {
+          ROS_WARN_THROTTLE(1.0, "[Real] Missing detector confidence threshold.");
+        }
         exec_timer_.start();
         return;
       }
@@ -93,6 +112,10 @@ void ExplorationFSMReal::FSMCallback(const ros::TimerEvent& e)
         const double wait_time = (ros::Time::now() - wait_trigger_start_time_).toSec();
         if (wait_time >= auto_start_delay_) {
           fd_->trigger_ = true;
+          auto_exploration_start_time_ = ros::Time::now();
+          plan_retry_after_ = ros::Time(0);
+          has_executed_traj_ = false;
+          startup_no_frontier_retry_count_ = 0;
           ROS_INFO("[Real] Auto-start triggered after %.2f s.", wait_time);
           transitState(RealFSM::State::PLAN_TRAJ, "autoStart");
           break;
@@ -119,6 +142,18 @@ void ExplorationFSMReal::FSMCallback(const ros::TimerEvent& e)
     }
 
     case RealFSM::State::PLAN_TRAJ: {
+      if (!plan_retry_after_.isZero() && ros::Time::now() < plan_retry_after_) {
+        ROS_WARN_THROTTLE(
+            1.0,
+            "[Real] Waiting before retrying trajectory planning... %.2f s left",
+            (plan_retry_after_ - ros::Time::now()).toSec());
+        break;
+      }
+
+      if (!plan_retry_after_.isZero() && ros::Time::now() >= plan_retry_after_) {
+        plan_retry_after_ = ros::Time(0);
+      }
+
       // Plan trajectory based on current state
       if (fd_->static_state_) {
         // Robot is static, use current odometry
@@ -160,6 +195,9 @@ void ExplorationFSMReal::FSMCallback(const ros::TimerEvent& e)
         fd_->static_state_ = true;
       }
       else if (res == TrajPlannerResult::SUCCESS) {
+        has_executed_traj_ = true;
+        startup_no_frontier_retry_count_ = 0;
+        odom_traj_far_count_ = 0;
         transitState(RealFSM::State::EXEC_TRAJ, "FSM");
       }
       else {  // TrajPlannerResult::MISSION_COMPLETE
@@ -244,39 +282,89 @@ TrajPlannerResult ExplorationFSMReal::callTrajectoryPlanner()
   expl_result_pub_.publish(expl_result_msg);
 
   if (fd_->final_result_ == FINAL_RESULT::NO_FRONTIER) {
-    ROS_WARN("[Real] No (passable) frontier");
+    const double startup_elapsed = auto_exploration_start_time_.isZero()
+                                       ? 0.0
+                                       : (ros::Time::now() - auto_exploration_start_time_).toSec();
+    const bool within_startup_window =
+        auto_exploration_start_time_.isZero() || startup_elapsed < no_frontier_retry_window_;
+    const bool within_retry_budget =
+        startup_no_frontier_retry_count_ < no_frontier_retry_limit_;
+    const bool retry_startup_no_frontier =
+        !has_executed_traj_ && within_startup_window && within_retry_budget;
+    if (retry_startup_no_frontier) {
+      startup_no_frontier_retry_count_++;
+      plan_retry_after_ = ros::Time::now() + ros::Duration(no_frontier_retry_interval_);
+      ROS_WARN(
+          "[Real] No (passable) frontier during startup warmup. Retry %d/%d in %.2f s instead of finishing.",
+          startup_no_frontier_retry_count_,
+          no_frontier_retry_limit_,
+          no_frontier_retry_interval_);
+      return TrajPlannerResult::FAILED;
+    }
+
+    ROS_WARN(
+        "[Real] No (passable) frontier after startup warmup. elapsed=%.2f s, retries=%d/%d",
+        startup_elapsed,
+        startup_no_frontier_retry_count_,
+        no_frontier_retry_limit_);
     return TrajPlannerResult::MISSION_COMPLETE;
   }
 
   // Select local target from global path
-  Eigen::Vector2d goal_pos = expl_manager_->ed_->next_pos_;
-  double goal_yaw = 0.0;
   auto path = expl_manager_->ed_->next_best_path_;
-  selectLocalTarget(fd_->start_pt_.head(2), path, 4.0, goal_pos, goal_yaw);
+  std::vector<double> local_target_distances;
+  for (double d = local_target_distance_; d >= local_target_distance_min_ - 1e-6;
+       d -= local_target_distance_step_) {
+    local_target_distances.push_back(std::max(d, local_target_distance_min_));
+  }
+  if (local_target_distances.empty())
+    local_target_distances.push_back(local_target_distance_);
 
-  // Check if reached object
-  if (fd_->final_result_ == FINAL_RESULT::SEARCH_OBJECT &&
-      (fd_->start_pt_.head(2) - goal_pos).norm() < 0.25) {
-    ROS_ERROR("[Real] Reach the object successfully!");
-    return TrajPlannerResult::MISSION_COMPLETE;
+  for (size_t i = 0; i < local_target_distances.size(); ++i) {
+    const double local_distance = local_target_distances[i];
+    Eigen::Vector2d goal_pos = expl_manager_->ed_->next_pos_;
+    double goal_yaw = 0.0;
+    selectLocalTarget(fd_->start_pt_.head(2), path, local_distance, goal_pos, goal_yaw);
+
+    // Check if reached object
+    if (fd_->final_result_ == FINAL_RESULT::SEARCH_OBJECT &&
+        (fd_->start_pt_.head(2) - goal_pos).norm() < 0.25) {
+      ROS_ERROR("[Real] Reach the object successfully!");
+      return TrajPlannerResult::MISSION_COMPLETE;
+    }
+
+    // Prepare state for trajectory planning
+    Eigen::VectorXd goal_state(5), current_state(5);
+    Eigen::Vector3d current_control(0.0, 0.0, 0.0);
+    double raw_start_vel = Eigen::Vector2d(fd_->start_vel_(0), fd_->start_vel_(1)).norm();
+    double start_vel = std::min(raw_start_vel, max_start_speed_for_planning_);
+    if (raw_start_vel > start_vel + 1e-3) {
+      ROS_WARN_THROTTLE(1.0,
+          "[Real] Clamp planning start speed from %.2f to %.2f m/s for trajectory generation",
+          raw_start_vel,
+          start_vel);
+    }
+    current_state << fd_->start_pt_(0), fd_->start_pt_(1), fd_->start_yaw_(0), 0.0, start_vel;
+    goal_state << goal_pos(0), goal_pos(1), goal_yaw, 0.0, 0.0;
+
+    bool traj_res = expl_manager_->planTrajectory(current_state, goal_state, current_control);
+    if (traj_res) {
+      if (i > 0) {
+        ROS_WARN("[Real] Trajectory planning succeeded with shorter local target distance %.2f m",
+            local_distance);
+      }
+      auto info = &expl_manager_->gcopter_->local_trajectory_;
+      info->start_time = (ros::Time::now() - time_r).toSec() > 0 ? ros::Time::now() : time_r;
+      fd_->newest_traj_ = expl_manager_->gcopter_->local_trajectory_;
+      return TrajPlannerResult::SUCCESS;
+    }
   }
 
-  // Prepare state for trajectory planning
-  Eigen::VectorXd goal_state(5), current_state(5);
-  Eigen::Vector3d current_control(0.0, 0.0, 0.0);
-  double start_vel = Eigen::Vector2d(fd_->start_vel_(0), fd_->start_vel_(1)).norm();
-  current_state << fd_->start_pt_(0), fd_->start_pt_(1), fd_->start_yaw_(0), 0.0, start_vel;
-  goal_state << goal_pos(0), goal_pos(1), goal_yaw, 0.0, 0.0;
-
-  // Plan trajectory using GCopter
-  bool traj_res = expl_manager_->planTrajectory(current_state, goal_state, current_control);
-  if (traj_res) {
-    auto info = &expl_manager_->gcopter_->local_trajectory_;
-    info->start_time = (ros::Time::now() - time_r).toSec() > 0 ? ros::Time::now() : time_r;
-    fd_->newest_traj_ = expl_manager_->gcopter_->local_trajectory_;
-    return TrajPlannerResult::SUCCESS;
-  }
-
+  ROS_WARN_THROTTLE(1.0,
+      "[Real] All local target distances failed. path_size=%zu, tried_max=%.2f, tried_min=%.2f",
+      path.size(),
+      local_target_distances.front(),
+      local_target_distances.back());
   return TrajPlannerResult::FAILED;
 }
 
@@ -479,6 +567,7 @@ void ExplorationFSMReal::triggerCallback(const geometry_msgs::PoseStampedConstPt
 
   fd_->trigger_ = true;
   wait_trigger_started_ = false;
+  startup_no_frontier_retry_count_ = 0;
   ROS_INFO("[Real] Exploration triggered!");
   transitState(RealFSM::State::PLAN_TRAJ, "triggerCallback");
 }
@@ -563,11 +652,39 @@ void ExplorationFSMReal::safetyCallback(const ros::TimerEvent& e)
   t_cur = min(t_cur, expl_manager_->gcopter_->local_trajectory_.duration);
   Eigen::Vector3d cur_pos = expl_manager_->gcopter_->local_trajectory_.traj.getPos(t_cur);
 
-  if ((cur_pos.head(2) - fd_->odom_pos_.head(2)).norm() > 0.3) {
-    ROS_ERROR("[Real] Odom far from traj (%.2f, %.2f), Stop!!!", cur_pos(0), cur_pos(1));
-    emergencyStop();
-    transitState(RealFSM::State::PLAN_TRAJ, "Odom Far From Trajectory");
-    return;
+  const double deviation = (cur_pos.head(2) - fd_->odom_pos_.head(2)).norm();
+  const bool within_grace = t_cur < odom_traj_far_grace_time_;
+  const double deviation_threshold =
+      within_grace ? odom_traj_far_threshold_initial_ : odom_traj_far_threshold_;
+
+  if (deviation > deviation_threshold) {
+    odom_traj_far_count_++;
+    ROS_WARN_THROTTLE(0.5,
+        "[Real] Odom deviates from traj: dev=%.2f m threshold=%.2f m traj=(%.2f, %.2f) odom=(%.2f, %.2f) count=%d/%d",
+        deviation,
+        deviation_threshold,
+        cur_pos(0),
+        cur_pos(1),
+        fd_->odom_pos_(0),
+        fd_->odom_pos_(1),
+        odom_traj_far_count_,
+        odom_traj_far_count_limit_);
+
+    if (!within_grace && odom_traj_far_count_ >= odom_traj_far_count_limit_) {
+      ROS_ERROR(
+          "[Real] Odom far from traj after grace period. dev=%.2f m traj=(%.2f, %.2f) odom=(%.2f, %.2f). Stop!!!",
+          deviation,
+          cur_pos(0),
+          cur_pos(1),
+          fd_->odom_pos_(0),
+          fd_->odom_pos_(1));
+      emergencyStop();
+      transitState(RealFSM::State::PLAN_TRAJ, "Odom Far From Trajectory");
+      return;
+    }
+  }
+  else {
+    odom_traj_far_count_ = 0;
   }
 
   // Time-sampled safety check - use inflated map to detect obstacles

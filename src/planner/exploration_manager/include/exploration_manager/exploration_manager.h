@@ -134,18 +134,6 @@ private:
   unique_ptr<RayCaster2D> ray_caster2d_;  ///< Ray casting for collision checking
 };
 
-inline bool ExplorationManager::searchFrontierPath(const Vector2d& start, const Vector2d& end,
-    Eigen::Vector2d& refined_pos, std::vector<Eigen::Vector2d>& refined_path)
-{
-  path_finder_->reset();
-  if (path_finder_->astarSearch(start, end, 0.25, 0.01) == Astar2D::REACH_END) {
-    refined_pos = end;
-    refined_path = path_finder_->getPath();
-    return true;
-  }
-  return false;
-}
-
 inline bool ExplorationManager::searchObjectPathExtreme(const Vector3d& start,
     const pcl::shared_ptr<pcl::PointCloud<pcl::PointXYZ>>& object_cloud,
     Eigen::Vector2d& refined_pos, std::vector<Eigen::Vector2d>& refined_path)

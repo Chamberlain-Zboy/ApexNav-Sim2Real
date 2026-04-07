@@ -1,4 +1,6 @@
 detector:
+  object_confidence_threshold: 0.5
+
   yolo:
     confidence_threshold_yolo: 0.3
     iou_threshold_yolo: 0.5

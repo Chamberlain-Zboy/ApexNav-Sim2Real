@@ -6,6 +6,7 @@ namespace apexnav_planner {
 void KinoAstar::init()
 {
   std::string node_name = ros::this_node::getName();
+  nh_.param<bool>("is_real_world", is_real_world_, false);
   nh_.param<double>(ros::this_node::getName() + "/lambda_heu", lambda_heu_, 5.0);
   nh_.param<double>(ros::this_node::getName() + "/max_seach_time", max_search_time_, 0.1);
   nh_.param<double>(ros::this_node::getName() + "/step_arc", step_arc_, 0.9);
@@ -40,6 +41,17 @@ void KinoAstar::init()
   nh_.param<double>(ros::this_node::getName() + "/length", length_, 1);
   nh_.param<double>(ros::this_node::getName() + "/width", width_, 1);
   nh_.param<double>(ros::this_node::getName() + "/height", height_, 1);
+  nh_.param<bool>(ros::this_node::getName() + "/allow_unknown_near_start",
+      allow_unknown_near_start_, is_real_world_);
+  nh_.param<bool>(ros::this_node::getName() + "/repair_colliding_start",
+      repair_colliding_start_, is_real_world_);
+  nh_.param<double>(ros::this_node::getName() + "/unknown_start_relax_radius",
+      unknown_start_relax_radius_, is_real_world_ ? 1.00 : 0.0);
+  nh_.param<double>(ros::this_node::getName() + "/colliding_start_search_radius",
+      colliding_start_search_radius_, is_real_world_ ? 0.45 : 0.0);
+  nh_.param<double>(ros::this_node::getName() + "/colliding_start_search_step",
+      colliding_start_search_step_, is_real_world_ ? 0.05 : 0.05);
+  current_search_start_pos_.setZero();
 
   // SE(2) motion model (x,y,yaw), suitable for nonholonomic constraints with limited turning radius
   shotptr_s.push_back(std::make_shared<ompl::base::DubinsStateSpace>(0.2));
@@ -85,22 +97,27 @@ int KinoAstar::search(
                             // false means start can only search forward
   double start_time = ros::Time::now().toSec();
 
+  current_search_start_pos_ = start_state.head(2);
   Eigen::Vector2d start_pos2d = start_state.head(2);
   Eigen::Vector2d end_pos2d = end_state.head(2);
-  Eigen::Vector2i start_idx;
-  map_->posToIndex(start_pos2d, start_idx);
 
   // Check whether start/end states are in collision
-  // isocc = isCollisionPosYaw(start_state.head(2), start_state[2]);
-  // if (isocc) {
-  //   ROS_ERROR("KinoAstar: start is not free!");
-  //   return NO_PATH;
-  // }
   isocc = isCollisionPosYaw(start_state.head(2), start_state[2]);
   if (isocc) {
-    ROS_ERROR("KinoAstar: start is in collision!");
-    return NO_PATH;
+    if (repair_colliding_start_ && repairCollidingStartState(start_state)) {
+      start_pos2d = start_state.head(2);
+      current_search_start_pos_ = start_pos2d;
+      ROS_WARN("[KinoAstar] Repaired colliding start to nearby free pose: (%.3f, %.3f)",
+          start_pos2d.x(), start_pos2d.y());
+    }
+    else {
+      ROS_ERROR("KinoAstar: start is in collision!");
+      return NO_PATH;
+    }
   }
+
+  Eigen::Vector2i start_idx;
+  map_->posToIndex(start_pos2d, start_idx);
   isocc = isCollisionPosYaw(end_state.head(2), end_state[2]);
   if (isocc) {
     ROS_WARN("KinoAstar: end is not free!");
@@ -553,21 +570,28 @@ double KinoAstar::evaluateDistance(const Eigen::Vector2d& state1, const Eigen::V
 // compute duration using a trapezoidal velocity profile
 double KinoAstar::evaluateDuration(const double& length, const double& startV, const double& endV)
 {
+  const double start_vel = std::min(std::abs(startV), max_vel_);
+  const double end_vel = std::min(std::abs(endV), max_vel_);
   double critical_len;
-  if (startV > max_vel_ || endV > max_vel_) {
-    ROS_ERROR("kinoAstar:evaluateDuration:start or end vel is larger that the limit!");
+  if (std::abs(startV) > max_vel_ || std::abs(endV) > max_vel_) {
+    ROS_WARN_THROTTLE(1.0,
+        "kinoAstar:evaluateDuration clamped boundary speed: start %.2f -> %.2f, end %.2f -> %.2f",
+        startV,
+        start_vel,
+        endV,
+        end_vel);
   }
-  double startv2 = pow(startV, 2);
-  double endv2 = pow(endV, 2);
+  double startv2 = pow(start_vel, 2);
+  double endv2 = pow(end_vel, 2);
   double maxv2 = pow(max_vel_, 2);
   critical_len = (maxv2 - startv2) / (2 * max_acc_) + (maxv2 - endv2) / (2 * max_acc_);
   if (length >= critical_len) {
-    return (max_vel_ - startV) / max_acc_ + (max_vel_ - endV) / max_acc_ +
+    return (max_vel_ - start_vel) / max_acc_ + (max_vel_ - end_vel) / max_acc_ +
            (length - critical_len) / max_vel_;
   }
   else {
     double tmpv = sqrt(0.5 * (startv2 + endv2 + 2 * max_acc_ * length));
-    return (tmpv - startV) / max_acc_ + (tmpv - endV) / max_acc_;
+    return (tmpv - start_vel) / max_acc_ + (tmpv - end_vel) / max_acc_;
   }
 }
 
@@ -647,10 +671,55 @@ bool KinoAstar::isCollisionPosYaw(const Eigen::Vector2d& pos, const double& yaw)
 bool KinoAstar::checkCollision(double x, double y, double z)
 {
   Eigen::Vector2d pos(x, y);
-  if (map_->getOccupancy(pos) == SDFMap2D::OCCUPIED ||
-      map_->getOccupancy(pos) == SDFMap2D::UNKNOWN) {
+  const int occ = map_->getOccupancy(pos);
+  if (occ == SDFMap2D::OCCUPIED) {
     return true;
   }
+  if (occ == SDFMap2D::UNKNOWN) {
+    if (allow_unknown_near_start_ &&
+        (pos - current_search_start_pos_).norm() <= unknown_start_relax_radius_) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+bool KinoAstar::repairCollidingStartState(Eigen::VectorXd& start_state)
+{
+  if (colliding_start_search_radius_ <= 1e-3 || colliding_start_search_step_ <= 1e-3) {
+    return false;
+  }
+
+  const Eigen::Vector2d origin = start_state.head(2);
+  const double yaw = start_state[2];
+  const Eigen::Matrix2d rot =
+      (Eigen::Matrix2d() << std::cos(yaw), -std::sin(yaw), std::sin(yaw), std::cos(yaw)).finished();
+
+  std::vector<Eigen::Vector2d> direction_templates = {
+    Eigen::Vector2d(1.0, 0.0),   Eigen::Vector2d(0.0, 1.0),   Eigen::Vector2d(0.0, -1.0),
+    Eigen::Vector2d(-1.0, 0.0),  Eigen::Vector2d(1.0, 1.0),   Eigen::Vector2d(1.0, -1.0),
+    Eigen::Vector2d(-1.0, 1.0),  Eigen::Vector2d(-1.0, -1.0), Eigen::Vector2d(0.5, 1.0),
+    Eigen::Vector2d(0.5, -1.0),  Eigen::Vector2d(-0.5, 1.0),  Eigen::Vector2d(-0.5, -1.0)
+  };
+
+  for (double radius = colliding_start_search_step_;
+       radius <= colliding_start_search_radius_ + 1e-6;
+       radius += colliding_start_search_step_) {
+    for (const auto& dir_template : direction_templates) {
+      Eigen::Vector2d dir = dir_template.normalized();
+      Eigen::Vector2d candidate = origin + rot * (radius * dir);
+      if (!map_->isInMap(candidate)) {
+        continue;
+      }
+      if (!isCollisionPosYaw(candidate, yaw)) {
+        start_state[0] = candidate.x();
+        start_state[1] = candidate.y();
+        return true;
+      }
+    }
+  }
+
   return false;
 }
 
@@ -775,38 +844,46 @@ void KinoAstar::nodeVis(const Eigen::Vector3d& state)
 double KinoAstar::evaluateLength(const double& curt, const double& locallength,
     const double& localtime, const double& startV, const double& endV)
 {
+  const double start_vel = std::min(std::abs(startV), max_vel_);
+  const double end_vel = std::min(std::abs(endV), max_vel_);
   double critical_len;
-  if (startV > max_vel_ * 1.5 || endV > max_vel_ * 1.5)
-    ROS_ERROR_THROTTLE(1.0, "kinoAstar:evaluateLength:start or end vel is larger that the limit!");
+  if (std::abs(startV) > max_vel_ || std::abs(endV) > max_vel_) {
+    ROS_WARN_THROTTLE(1.0,
+        "kinoAstar:evaluateLength clamped boundary speed: start %.2f -> %.2f, end %.2f -> %.2f",
+        startV,
+        start_vel,
+        endV,
+        end_vel);
+  }
 
-  double startv2 = pow(startV, 2);
-  double endv2 = pow(endV, 2);
+  double startv2 = pow(start_vel, 2);
+  double endv2 = pow(end_vel, 2);
   double maxv2 = pow(max_vel_, 2);
   critical_len = (maxv2 - startv2) / (2 * max_acc_) + (maxv2 - endv2) / (2 * max_acc_);
   // get time/distance from trapezoidal velocity profile
   if (locallength >= critical_len) {  // if locallength > critical_len, accelerate to max speed then
                                       // decelerate
-    double t1 = (max_vel_ - startV) / max_acc_;
+    double t1 = (max_vel_ - start_vel) / max_acc_;
     double t2 = t1 + (locallength - critical_len) / max_vel_;
     if (curt <= t1) {
-      return startV * curt + 0.5 * max_acc_ * pow(curt, 2);
+      return start_vel * curt + 0.5 * max_acc_ * pow(curt, 2);
     }
     else if (curt <= t2) {
-      return startV * t1 + 0.5 * max_acc_ * pow(t1, 2) + (curt - t1) * max_vel_;
+      return start_vel * t1 + 0.5 * max_acc_ * pow(t1, 2) + (curt - t1) * max_vel_;
     }
     else {
-      return startV * t1 + 0.5 * max_acc_ * pow(t1, 2) + (t2 - t1) * max_vel_ +
+      return start_vel * t1 + 0.5 * max_acc_ * pow(t1, 2) + (t2 - t1) * max_vel_ +
              max_vel_ * (curt - t2) - 0.5 * max_acc_ * pow(curt - t2, 2);
     }
   }
   else {  // if locallength < critical_len, do not reach max speed before decelerating
     double tmpv = sqrt(0.5 * (startv2 + endv2 + 2 * max_acc_ * locallength));
-    double tmpt = (tmpv - startV) / max_acc_;
+    double tmpt = (tmpv - start_vel) / max_acc_;
     if (curt <= tmpt) {
-      return startV * curt + 0.5 * max_acc_ * pow(curt, 2);
+      return start_vel * curt + 0.5 * max_acc_ * pow(curt, 2);
     }
     else {
-      return startV * tmpt + 0.5 * max_acc_ * pow(tmpt, 2) + tmpv * (curt - tmpt) -
+      return start_vel * tmpt + 0.5 * max_acc_ * pow(tmpt, 2) + tmpv * (curt - tmpt) -
              0.5 * max_acc_ * pow(curt - tmpt, 2);
     }
   }

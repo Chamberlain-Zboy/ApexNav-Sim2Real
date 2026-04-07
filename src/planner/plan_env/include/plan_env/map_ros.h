@@ -126,12 +126,22 @@ private:
   // Depth filtering parameters
   double depth_filter_maxdist_, depth_filter_mindist_;  ///< Valid depth range for filtering
   double filter_min_height_, filter_max_height_;        ///< Height range for obstacle detection
+  double obstacle_filter_radius_, ground_filter_radius_;
   int depth_filter_margin_;        ///< Margin pixels to ignore near image borders
+  int obstacle_filter_min_neighbors_, ground_filter_min_neighbors_;
   double k_depth_scaling_factor_;  ///< Depth value scaling factor for different sensors
   int skip_pixel_;                 ///< Pixel skip factor for processing efficiency
   std::string frame_id_;           ///< Reference frame ID for published data
   double virtual_ground_height_;   ///< Virtual ground plane offset for navigation
-  bool depth_is_raw_mm_;    
+  double camera_height_from_floor_;
+  double min_object_camera_pitch_;
+  int object_summary_target_count_;
+  int object_summary_kept_target_count_;
+  size_t object_summary_kept_target_points_;
+  size_t object_summary_over_depth_target_points_;
+  bool depth_is_raw_mm_;
+  bool is_real_world_;
+  bool use_camera_height_floor_;
 
   // Map state flags
   bool local_updated_, esdf_need_update_;

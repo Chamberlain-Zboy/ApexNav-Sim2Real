@@ -10,6 +10,23 @@
     <arg name="cy_"/>
     <arg name="fx_"/>
     <arg name="fy_"/>
+    <arg name="auto_start_vln_" default="true"/>
+    <arg name="auto_start_delay_" default="1.0"/>
+    <arg name="skip_pixel_" default="1"/>
+    <arg name="filter_min_height_" default="0.05"/>
+    <arg name="filter_max_height_" default="1.5"/>
+    <arg name="use_camera_height_floor_" default="true"/>
+    <arg name="camera_height_from_floor_" default="0.32"/>
+    <arg name="frontier_cluster_min_" default="2"/>
+    <arg name="frontier_min_contain_unknown_" default="8"/>
+    <arg name="frontier_success_dist_" default="0.25"/>
+    <arg name="frontier_search_max_time_" default="0.01"/>
+    <arg name="frontier_relaxed_success_dist_" default="0.35"/>
+    <arg name="frontier_relaxed_search_max_time_" default="0.03"/>
+    <arg name="frontier_cost_search_max_time_" default="0.01"/>
+    <arg name="frontier_allow_unknown_" default="false"/>
+    <arg name="object_min_observation_num_" default="2"/>
+    <arg name="min_object_camera_pitch_" default="1.5"/>
     
     <!-- Real-world mode flag (default to false for simulation) -->
     <arg name="is_real_world_" default="false"/>
@@ -25,6 +42,8 @@
 
         <!-- FSM mode selection -->
         <param name="is_real_world" value="$(arg is_real_world_)" type="bool"/>
+        <param name="fsm/auto_start_vln" value="$(arg auto_start_vln_)" type="bool"/>
+        <param name="fsm/auto_start_delay" value="$(arg auto_start_delay_)" type="double"/>
 
         <!-- Mapping -->
         <!-- ray_mode = 0: penetrate ; ray_mode = 1: non-penetrate -->
@@ -52,13 +71,17 @@
         <param name="map_ros/depth_filter_maxdist" value="6.99"/>
         <param name="map_ros/depth_filter_mindist" value="0.20"/>
         <param name="map_ros/depth_filter_margin" value="2"/>
-        <param name="map_ros/filter_min_height" value="0.28"/>
-        <param name="map_ros/filter_max_height" value="1.18"/>
+        <param name="map_ros/filter_min_height" value="$(arg filter_min_height_)"/>
+        <param name="map_ros/filter_max_height" value="$(arg filter_max_height_)"/>
+        <param name="map_ros/use_camera_height_floor" value="$(arg use_camera_height_floor_)"/>
+        <param name="map_ros/camera_height_from_floor" value="$(arg camera_height_from_floor_)"/>
         <param name="map_ros/depth_is_raw_mm" value="true"/>
         <param name="map_ros/k_depth_scaling_factor" value="65535.0"/>
-        <param name="map_ros/skip_pixel" value="1"/>
+        <param name="map_ros/skip_pixel" value="$(arg skip_pixel_)"/>
+        <param name="map_ros/sync_max_interval" value="0.20"/>
         <param name="map_ros/frame_id" value="world"/>
         <param name="map_ros/virtual_ground_height" value="-0.34"/>
+        <param name="map_ros/min_object_camera_pitch" value="$(arg min_object_camera_pitch_)"/>
 
         <param name="fsm/replan_time" value="0.60" type="double"/>
         <param name="fsm/replan_traj_end_threshold" value="1.0" type="double"/>
@@ -71,14 +94,20 @@
         <param name="exploration/sigma_threshold" value="0.015" type="double"/>
         <param name="exploration/max_to_mean_threshold" value="1.10" type="double"/>
         <param name="exploration/max_to_mean_percentage" value="0.90" type="double"/>
+        <param name="exploration/frontier_success_dist" value="$(arg frontier_success_dist_)" type="double"/>
+        <param name="exploration/frontier_search_max_time" value="$(arg frontier_search_max_time_)" type="double"/>
+        <param name="exploration/frontier_relaxed_success_dist" value="$(arg frontier_relaxed_success_dist_)" type="double"/>
+        <param name="exploration/frontier_relaxed_search_max_time" value="$(arg frontier_relaxed_search_max_time_)" type="double"/>
+        <param name="exploration/frontier_cost_search_max_time" value="$(arg frontier_cost_search_max_time_)" type="double"/>
+        <param name="exploration/frontier_allow_unknown" value="$(arg frontier_allow_unknown_)" type="bool"/>
         <param name="exploration/tsp_dir" value="$(find lkh_mtsp_solver)/resource" type="string"/>
 
-        <param name="frontier/cluster_min" value="5" type="int"/>
+        <param name="frontier/cluster_min" value="$(arg frontier_cluster_min_)" type="int"/>
         <param name="frontier/cluster_size_xy" value="0.65" type="double"/>
         <param name="frontier/min_view_finish_fraction" value="0.2" type="double"/>
-        <param name="frontier/min_contain_unknown" value="30" type="int"/>
+        <param name="frontier/min_contain_unknown" value="$(arg frontier_min_contain_unknown_)" type="int"/>
 
-        <param name="object/min_observation_num" value="2" type="int"/>
+        <param name="object/min_observation_num" value="$(arg object_min_observation_num_)" type="int"/>
         <!-- 0: no_fusion 1: ours_fusion 2: max_fusion-->
         <param name="object/fusion_type" value="1" type="int"/>
         <param name="object/use_observation" value="true" type="bool"/>

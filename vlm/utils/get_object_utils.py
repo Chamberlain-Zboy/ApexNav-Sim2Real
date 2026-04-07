@@ -14,7 +14,7 @@ dino_detector = GroundingDINOClient(port=12181)
 
 
 def get_segmentation(segmented_img, idx, detections, img, label, score, color):
-    object_mask = np.zeros((480, 640), dtype=np.uint8)
+    object_mask = np.zeros(img.shape[:2], dtype=np.uint8)
     bbox_denorm = detections.boxes[idx] * np.array(
         [img.shape[1], img.shape[0], img.shape[1], img.shape[0]]
     )
@@ -23,42 +23,65 @@ def get_segmentation(segmented_img, idx, detections, img, label, score, color):
     img_area = img.shape[0] * img.shape[1]
 
     if bbox_area / img_area < 0.99:
+        h, w = img.shape[:2]
+        box_thickness = max(1, int(round(min(h, w) / 320.0)))
+        contour_thickness = max(1, box_thickness + 1)
+        label_border_thickness = max(1, box_thickness - 1)
+        font_scale = max(0.30, min(0.45, min(h, w) / 900.0))
+        text_thickness = 1
+        text_padding = 3
+
         object_mask = sam_segmentor.segment_bbox(img, bbox_denorm.tolist())
         contours, _ = cv2.findContours(
             object_mask, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE
         )
         for contour in contours:
-            cv2.drawContours(segmented_img, [contour], 0, color, 4)
+            cv2.drawContours(segmented_img, [contour], 0, color, contour_thickness)
 
         cv2.rectangle(
             segmented_img,
             (x1, y1),
             (x2, y2),
             color,
-            2,
+            box_thickness,
         )
 
         label_text = f"{label} ({score:.2f})"
         (text_width, text_height), _ = cv2.getTextSize(
-            label_text, cv2.FONT_HERSHEY_DUPLEX, 0.7, 2
+            label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, text_thickness
         )
-        label_x = x1
-        label_y = y1 - text_height
+        label_x = max(0, min(x1, w - text_width - 2 * text_padding))
+        label_top = y1 - text_height - 2 * text_padding - 2
+        if label_top < 0:
+            label_top = min(h - text_height - 2 * text_padding, y1 + 2)
+        label_bottom = label_top + text_height + 2 * text_padding
+
         cv2.rectangle(
             segmented_img,
-            (label_x, label_y - 30),
-            (label_x + text_width, label_y + text_height),
+            (label_x, label_top),
+            (label_x + text_width + 2 * text_padding, label_bottom),
             color,
-            2,
+            label_border_thickness,
         )
         cv2.putText(
             segmented_img,
             label_text,
-            (label_x, label_y),
-            cv2.FONT_HERSHEY_DUPLEX,
-            0.7,
+            (label_x + text_padding, label_bottom - text_padding),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            (0, 0, 0),
+            text_thickness + 1,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            segmented_img,
+            label_text,
+            (label_x + text_padding, label_bottom - text_padding),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
             (255, 255, 255),
-            1,
+            text_thickness,
+            cv2.LINE_AA,
         )
 
     return segmented_img, object_mask
@@ -79,12 +102,19 @@ def get_object(right_label, img, cfg, similar_answer):
         else:
             dino_label.append(label)
 
-    if any(item in dino_label for item in right_label_list):
+    target_needs_open_vocab = any(label not in COCO_CLASSES for label in right_label_list)
+
+    if target_needs_open_vocab:
         dino_label = all_answer
         coco_label = []
         for label in right_label_list:
             if label in COCO_CLASSES:
                 coco_label.append(label)
+    else:
+        # If the target itself is a COCO class, keep the detection path on YOLO only.
+        # This avoids blocking the whole callback when open-vocabulary similar labels
+        # trigger GroundingDINO but the GroundingDINO extension is unavailable.
+        dino_label = [label for label in dino_label if label in right_label_list]
 
     if coco_label:
         detections = yolov7_detector.predict(img, agnostic_nms=cfg.yolo.agnostic_nms, 
@@ -109,26 +139,36 @@ def get_object(right_label, img, cfg, similar_answer):
 
     if dino_label:
         caption = ' '.join(f'{item}.  ' for item in dino_label)
-        detections = dino_detector.predict(img, caption=caption, 
-                                        box_threshold=cfg.groundingDINO.confidence_threshold_dino, text_threshold=cfg.groundingDINO.text_threshold)
-        for idx in range(len(detections.logits)):
-            label_detected = detections.phrases[idx]
-            score = detections.logits[idx].item()
-            if label_detected in right_label_list:
-                segmented_img, object_mask = get_segmentation(
-                    segmented_img, idx, detections, img, label_detected, score, color=(255, 0, 0)
-                )
-                score_list.append(score)
-                object_masks_list.append(object_mask)
-                label_list.append(0)
+        try:
+            detections = dino_detector.predict(
+                img,
+                caption=caption,
+                box_threshold=cfg.groundingDINO.confidence_threshold_dino,
+                text_threshold=cfg.groundingDINO.text_threshold,
+            )
+        except Exception as exc:
+            print(f"[warn] GroundingDINO unavailable, skipping open-vocabulary detection: {exc}")
+            detections = None
 
-            elif label_detected in dino_label:
-                segmented_img, object_mask = get_segmentation(
-                    segmented_img, idx, detections, img, label_detected, score, color=(0, 255, 0)
-                )
-                score_list.append(score)
-                object_masks_list.append(object_mask)
-                label_list.append(list(all_answer).index(label_detected) - len(right_label_list)+1)
+        if detections is not None:
+            for idx in range(len(detections.logits)):
+                label_detected = detections.phrases[idx]
+                score = detections.logits[idx].item()
+                if label_detected in right_label_list:
+                    segmented_img, object_mask = get_segmentation(
+                        segmented_img, idx, detections, img, label_detected, score, color=(255, 0, 0)
+                    )
+                    score_list.append(score)
+                    object_masks_list.append(object_mask)
+                    label_list.append(0)
+
+                elif label_detected in dino_label:
+                    segmented_img, object_mask = get_segmentation(
+                        segmented_img, idx, detections, img, label_detected, score, color=(0, 255, 0)
+                    )
+                    score_list.append(score)
+                    object_masks_list.append(object_mask)
+                    label_list.append(list(all_answer).index(label_detected) - len(right_label_list)+1)
 
     return segmented_img, score_list, object_masks_list, label_list
 
@@ -197,4 +237,3 @@ def crop_and_expand_box(img, detections, idx, expand_pixels=0.4):
     img_detected = img[y_min:y_max+1, x_min:x_max+1]
 
     return img_detected
-

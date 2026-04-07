@@ -30,10 +30,20 @@ check_cmd() {
 check_cmd roslaunch
 check_cmd catkin_make
 
+check_file "${REPO_ROOT}/scripts/go2_fastlio_bridge.py"
+check_file "${REPO_ROOT}/scripts/run_go2_platform_bridge_real.sh"
+check_file "${REPO_ROOT}/scripts/resolve_camera_intrinsics.py"
 check_file "${REPO_ROOT}/data/mobile_sam.pt"
 check_file "${REPO_ROOT}/data/groundingdino_swint_ogc.pth"
 check_file "${REPO_ROOT}/data/yolov7-e6e.pt"
 check_file "${REPO_ROOT}/GroundingDINO/groundingdino/config/GroundingDINO_SwinT_OGC.py"
+
+GO2_CONTROL_BIN="/home/ubt2204/catkin_ws/devel/lib/go2_bridge/go2_control_bridge"
+if [[ -x "${GO2_CONTROL_BIN}" ]]; then
+  echo "[ok] ${GO2_CONTROL_BIN}"
+else
+  echo "[warn] ${GO2_CONTROL_BIN} not found; GO2 can still do no-motion bringup with GO2_CONTROL_ENABLED=false"
+fi
 
 if rospack find cv_bridge >/dev/null 2>&1; then
   echo "[ok] ROS package cv_bridge"

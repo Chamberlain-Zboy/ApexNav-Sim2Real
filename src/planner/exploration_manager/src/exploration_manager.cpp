@@ -42,6 +42,12 @@ void ExplorationManager::initialize(ros::NodeHandle& nh)
   nh.param("exploration/sigma_threshold", ep_->sigma_threshold_, 0.030);
   nh.param("exploration/max_to_mean_threshold", ep_->max_to_mean_threshold_, 1.2);
   nh.param("exploration/max_to_mean_percentage", ep_->max_to_mean_percentage_, 0.95);
+  nh.param("exploration/frontier_success_dist", ep_->frontier_success_dist_, 0.25);
+  nh.param("exploration/frontier_search_max_time", ep_->frontier_search_max_time_, 0.01);
+  nh.param("exploration/frontier_relaxed_success_dist", ep_->frontier_relaxed_success_dist_, 0.35);
+  nh.param("exploration/frontier_relaxed_search_max_time", ep_->frontier_relaxed_search_max_time_, 0.03);
+  nh.param("exploration/frontier_cost_search_max_time", ep_->frontier_cost_search_max_time_, 0.01);
+  nh.param("exploration/frontier_allow_unknown", ep_->frontier_allow_unknown_, false);
   nh.param("exploration/tsp_dir", ep_->tsp_dir_, string("null"));
 
   // Get map parameters for ray casting initialization
@@ -62,6 +68,52 @@ void ExplorationManager::initialize(ros::NodeHandle& nh)
   gcopter_.reset(new Gcopter(gcopter_config, nh, sdf_map_, kinoastar_));
   
   ROS_INFO("[ExplorationManager] KinoAstar and GCopter initialized for real-world mode");
+}
+
+bool ExplorationManager::searchFrontierPath(const Vector2d& start, const Vector2d& end,
+    Eigen::Vector2d& refined_pos, std::vector<Eigen::Vector2d>& refined_path)
+{
+  struct FrontierSearchAttempt {
+    double success_dist;
+    double max_time;
+    int safety_mode;
+    const char* label;
+  };
+
+  std::vector<FrontierSearchAttempt> attempts;
+  attempts.push_back({ ep_->frontier_success_dist_, ep_->frontier_search_max_time_,
+      Astar2D::SAFETY_MODE::NORMAL, "normal" });
+
+  if (ep_->frontier_allow_unknown_) {
+    attempts.push_back({ ep_->frontier_success_dist_, ep_->frontier_search_max_time_,
+        Astar2D::SAFETY_MODE::OPTIMISTIC, "optimistic" });
+  }
+
+  attempts.push_back({ ep_->frontier_relaxed_success_dist_, ep_->frontier_relaxed_search_max_time_,
+      ep_->frontier_allow_unknown_ ? Astar2D::SAFETY_MODE::OPTIMISTIC : Astar2D::SAFETY_MODE::NORMAL,
+      "relaxed" });
+
+  for (size_t i = 0; i < attempts.size(); ++i) {
+    const auto& attempt = attempts[i];
+    path_finder_->reset();
+    if (path_finder_->astarSearch(
+            start, end, attempt.success_dist, attempt.max_time, attempt.safety_mode) ==
+        Astar2D::REACH_END) {
+      refined_pos = end;
+      refined_path = path_finder_->getPath();
+      if (i > 0) {
+        ROS_WARN_THROTTLE(1.0,
+            "[ExplorationManager] Frontier path found by %s fallback (success_dist=%.2f, max_time=%.3f, allow_unknown=%s)",
+            attempt.label,
+            attempt.success_dist,
+            attempt.max_time,
+            attempt.safety_mode == Astar2D::SAFETY_MODE::NORMAL ? "false" : "true");
+      }
+      return true;
+    }
+  }
+
+  return false;
 }
 
 int ExplorationManager::planNextBestPoint(const Vector3d& pos, const double& yaw)
@@ -356,9 +408,28 @@ void ExplorationManager::findTSPTourPolicy(Vector2d cur_pos, vector<Vector2d> fr
 
 double ExplorationManager::computePathCost(const Vector2d& pos1, const Vector2d& pos2)
 {
+  const double search_time = std::max(0.002, ep_->frontier_cost_search_max_time_);
+
   path_finder_->reset();
-  if (path_finder_->astarSearch(pos1, pos2, 0.25, 0.002) == Astar2D::REACH_END)
+  if (path_finder_->astarSearch(pos1, pos2, ep_->frontier_success_dist_, search_time,
+          Astar2D::SAFETY_MODE::NORMAL) == Astar2D::REACH_END)
     return Astar2D::pathLength(path_finder_->getPath());
+
+  if (ep_->frontier_allow_unknown_) {
+    path_finder_->reset();
+    if (path_finder_->astarSearch(pos1, pos2, ep_->frontier_success_dist_, search_time,
+            Astar2D::SAFETY_MODE::OPTIMISTIC) == Astar2D::REACH_END)
+      return Astar2D::pathLength(path_finder_->getPath());
+  }
+
+  path_finder_->reset();
+  if (path_finder_->astarSearch(pos1, pos2, ep_->frontier_relaxed_success_dist_,
+          std::max(search_time, ep_->frontier_relaxed_search_max_time_),
+          ep_->frontier_allow_unknown_ ? Astar2D::SAFETY_MODE::OPTIMISTIC :
+                                         Astar2D::SAFETY_MODE::NORMAL) ==
+      Astar2D::REACH_END)
+    return Astar2D::pathLength(path_finder_->getPath());
+
   return 10000.0;
 }
 

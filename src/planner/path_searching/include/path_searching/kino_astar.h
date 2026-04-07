@@ -130,6 +130,7 @@ public:
 
 private:
   bool checkCollision(double x, double y, double z);
+  bool repairCollidingStartState(Eigen::VectorXd& start_state);
   int yawToIndex(const double& yaw);
   int getSingularity(const double& vel);
   double getHeu(const Eigen::VectorXd& x1, const Eigen::VectorXd& x2);
@@ -188,6 +189,13 @@ private:
   double max_acc_;
   double max_cur_;
   double max_steer_;
+  bool is_real_world_;
+  bool allow_unknown_near_start_;
+  bool repair_colliding_start_;
+  double unknown_start_relax_radius_;
+  double colliding_start_search_radius_;
+  double colliding_start_search_step_;
+  Eigen::Vector2d current_search_start_pos_;
 
   // OMPL: this implementation explicitly computes all 48 Reeds-Shepp paths and returns
   // the shortest valid solution. (Radius values are shown in parentheses)

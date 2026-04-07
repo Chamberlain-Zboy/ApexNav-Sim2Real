@@ -140,6 +140,12 @@ struct ExplorationParam {
   // params
   int policy_mode_;
   double sigma_threshold_, max_to_mean_threshold_, max_to_mean_percentage_;
+  double frontier_success_dist_;
+  double frontier_search_max_time_;
+  double frontier_relaxed_success_dist_;
+  double frontier_relaxed_search_max_time_;
+  double frontier_cost_search_max_time_;
+  bool frontier_allow_unknown_;
   std::string tsp_dir_;
 };
 

@@ -67,18 +67,25 @@ def str_to_image(img_str: str) -> np.ndarray:
 
 
 def send_request(url: str, **kwargs: Any) -> dict:
+    max_attempts = int(kwargs.pop("_max_attempts", 3))
+    retry_sleep_min = float(kwargs.pop("_retry_sleep_min", 1.0))
+    retry_sleep_max = float(kwargs.pop("_retry_sleep_max", 2.0))
+
     response = {}
-    for attempt in range(10):
+    for attempt in range(max_attempts):
         try:
             response = _send_request(url, **kwargs)
             break
         except Exception as e:
-            if attempt == 9:
-                print(e)
-                exit()
+            if attempt == max_attempts - 1:
+                raise RuntimeError(f"Request to {url} failed after {max_attempts} attempts: {e}") from e
             else:
-                print(f"Error: {e}. Retrying in 20-30 seconds...")
-                time.sleep(20 + random.random() * 10)
+                print(
+                    f"Error: {e}. Retrying in {retry_sleep_min:.0f}-{retry_sleep_max:.0f} seconds..."
+                )
+                time.sleep(
+                    retry_sleep_min + random.random() * max(0.0, retry_sleep_max - retry_sleep_min)
+                )
 
     return response
 
@@ -135,7 +142,9 @@ def _send_request(url: str, **kwargs: Any) -> dict:
                     result = resp.json()
                     break
                 else:
-                    raise Exception("Request failed")
+                    raise Exception(
+                        f"Request failed with status {resp.status_code}: {resp.text[:200]}"
+                    )
             except (
                 requests.exceptions.Timeout,
                 requests.exceptions.RequestException,

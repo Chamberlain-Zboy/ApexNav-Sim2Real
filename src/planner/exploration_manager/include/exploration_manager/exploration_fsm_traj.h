@@ -132,9 +132,25 @@ private:
   /* Trajectory execution status */
   // Trajectory state is tracked in fd_->static_state_
   bool auto_start_vln_{false};
-  double auto_start_delay_{1.0};
+  double auto_start_delay_{5.0};
+  double no_frontier_retry_window_{20.0};
+  double no_frontier_retry_interval_{1.0};
+  int no_frontier_retry_limit_{20};
+  int startup_no_frontier_retry_count_{0};
   ros::Time wait_trigger_start_time_;
+  ros::Time auto_exploration_start_time_;
+  ros::Time plan_retry_after_;
   bool wait_trigger_started_{false};
+  bool has_executed_traj_{false};
+  double local_target_distance_{1.2};
+  double local_target_distance_min_{0.45};
+  double local_target_distance_step_{0.25};
+  double max_start_speed_for_planning_{0.20};
+  double odom_traj_far_threshold_{0.45};
+  double odom_traj_far_threshold_initial_{0.90};
+  double odom_traj_far_grace_time_{0.80};
+  int odom_traj_far_count_limit_{3};
+  int odom_traj_far_count_{0};
 
   /* Exploration Planner */
   TrajPlannerResult callTrajectoryPlanner();
