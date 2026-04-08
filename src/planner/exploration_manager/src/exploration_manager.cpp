@@ -14,6 +14,8 @@
 #include <plan_env/map_ros.h>
 #include <path_searching/kino_astar.h>
 #include <trajectory_manager/optimizer.h>
+#include <algorithm>
+#include <sstream>
 
 using namespace Eigen;
 
@@ -49,6 +51,18 @@ void ExplorationManager::initialize(ros::NodeHandle& nh)
   nh.param("exploration/frontier_cost_search_max_time", ep_->frontier_cost_search_max_time_, 0.01);
   nh.param("exploration/frontier_allow_unknown", ep_->frontier_allow_unknown_, false);
   nh.param("exploration/tsp_dir", ep_->tsp_dir_, string("null"));
+
+  if (!nh.getParam("exploration/object_search_distances", object_search_distances_)) {
+    object_search_distances_ = { 0.50, 0.70, 0.85 };
+  }
+  object_search_distances_.erase(std::remove_if(object_search_distances_.begin(),
+                                     object_search_distances_.end(),
+                                     [](double distance) { return distance <= 1e-3; }),
+      object_search_distances_.end());
+  if (object_search_distances_.empty()) {
+    object_search_distances_ = { 0.50, 0.70, 0.85 };
+  }
+  std::sort(object_search_distances_.begin(), object_search_distances_.end());
 
   // Get map parameters for ray casting initialization
   double resolution = sdf_map_->getResolution();
@@ -620,15 +634,13 @@ bool ExplorationManager::searchObjectPath(const Vector3d& start,
   if (object_pose.x() < -999.0)
     return false;  // Error indicator from findNearestObjectPoint
 
-  // Try different safety distances in order of preference
-  const std::vector<double> distances = { 0.5, 0.70, 0.85 };
-  const std::vector<std::string> debug_messages = { "I'm going to the object! dist = 0.5m!",
-    "I'm going to the object! dist = 0.70m!", "I'm going to the object! dist = 0.85m!" };
-
   // Attempt path planning with each safety distance
-  for (size_t i = 0; i < distances.size(); ++i) {
-    if (trySearchObjectPathWithDistance(start2d, object_pose, distances[i], max_search_time,
-            refined_pos, refined_path, debug_messages[i])) {
+  for (double distance : object_search_distances_) {
+    std::ostringstream debug_msg;
+    debug_msg << "I'm going to the object! dist = " << std::fixed << std::setprecision(2)
+              << distance << "m!";
+    if (trySearchObjectPathWithDistance(start2d, object_pose, distance, max_search_time,
+            refined_pos, refined_path, debug_msg.str())) {
       return true;
     }
   }

@@ -12,6 +12,7 @@
     <arg name="fy_"/>
     <arg name="auto_start_vln_" default="true"/>
     <arg name="auto_start_delay_" default="1.0"/>
+    <arg name="wait_for_init_motion_" default="true"/>
     <arg name="skip_pixel_" default="1"/>
     <arg name="filter_min_height_" default="0.05"/>
     <arg name="filter_max_height_" default="1.5"/>
@@ -27,6 +28,8 @@
     <arg name="frontier_allow_unknown_" default="false"/>
     <arg name="object_min_observation_num_" default="2"/>
     <arg name="min_object_camera_pitch_" default="1.5"/>
+    <arg name="object_reach_distance_" default="0.20"/>
+    <arg name="object_search_distances_" default="[0.50,0.70,0.85]"/>
     
     <!-- Real-world mode flag (default to false for simulation) -->
     <arg name="is_real_world_" default="false"/>
@@ -44,6 +47,8 @@
         <param name="is_real_world" value="$(arg is_real_world_)" type="bool"/>
         <param name="fsm/auto_start_vln" value="$(arg auto_start_vln_)" type="bool"/>
         <param name="fsm/auto_start_delay" value="$(arg auto_start_delay_)" type="double"/>
+        <param name="fsm/wait_for_init_motion" value="$(arg wait_for_init_motion_)" type="bool"/>
+        <param name="fsm/object_reach_distance" value="$(arg object_reach_distance_)" type="double"/>
 
         <!-- Mapping -->
         <!-- ray_mode = 0: penetrate ; ray_mode = 1: non-penetrate -->
@@ -100,6 +105,7 @@
         <param name="exploration/frontier_relaxed_search_max_time" value="$(arg frontier_relaxed_search_max_time_)" type="double"/>
         <param name="exploration/frontier_cost_search_max_time" value="$(arg frontier_cost_search_max_time_)" type="double"/>
         <param name="exploration/frontier_allow_unknown" value="$(arg frontier_allow_unknown_)" type="bool"/>
+        <rosparam param="exploration/object_search_distances">$(arg object_search_distances_)</rosparam>
         <param name="exploration/tsp_dir" value="$(find lkh_mtsp_solver)/resource" type="string"/>
 
         <param name="frontier/cluster_min" value="$(arg frontier_cluster_min_)" type="int"/>

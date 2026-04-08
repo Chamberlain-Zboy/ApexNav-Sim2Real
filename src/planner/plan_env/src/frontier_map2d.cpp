@@ -56,6 +56,8 @@ void FrontierMap2D::searchFrontiers()
     // Reset frontier flags for all cells in the frontier cluster
     for (auto cell : iter->cells_) {
       sdf_map_->posToIndex(cell, idx);
+      if (!inMap(idx))
+        continue;
       frontier_flag_[toAdr(idx)] = NONE;
     }
     // Remove frontier from container and return updated iterator
@@ -96,11 +98,15 @@ void FrontierMap2D::searchFrontiers()
   Eigen::Vector2i min_id, max_id;
   sdf_map_->posToIndex(search_min, min_id);
   sdf_map_->posToIndex(search_max, max_id);
+  sdf_map_->boundIndex(min_id);
+  sdf_map_->boundIndex(max_id);
 
   // Systematic grid scanning for frontier seed identification
   for (int x = min_id(0); x <= max_id(0); ++x)
     for (int y = min_id(1); y <= max_id(1); ++y) {
       Eigen::Vector2i cur(x, y);
+      if (!inMap(cur))
+        continue;
 
       // Check for unprocessed cells that satisfy frontier conditions
       if (frontier_flag_[toAdr(cur)] == NONE && isSatisfyFrontier(cur)) {
@@ -128,6 +134,8 @@ void FrontierMap2D::expandFrontier(const Eigen::Vector2i& first)
   Vector2d pos;
 
   // Add seed cell to expansion queue and mark as active
+  if (!inMap(first))
+    return;
   sdf_map_->indexToPos(first, pos);
   expanded.push_back(pos);
   cell_queue.push(first);
@@ -141,6 +149,8 @@ void FrontierMap2D::expandFrontier(const Eigen::Vector2i& first)
 
     // Examine all neighboring cells for potential cluster expansion
     for (auto nbr : nbrs) {
+      if (!inMap(nbr))
+        continue;
       int adr = toAdr(nbr);
 
       // Skip cells already processed or not satisfying frontier criteria
@@ -167,6 +177,8 @@ void FrontierMap2D::expandFrontier(const Eigen::Vector2i& first)
     for (auto cell : expanded) {
       Vector2i cell_idx;
       sdf_map_->posToIndex(cell, cell_idx);
+      if (!inMap(cell_idx))
+        continue;
       frontier_flag_[toAdr(cell_idx)] = NONE;
     }
   }
@@ -312,6 +324,8 @@ bool FrontierMap2D::dormantSeenFrontiers(Vector2d sensor_pos, double sensor_yaw)
       for (auto cell : it->cells_) {
         Vector2i idx;
         sdf_map_->posToIndex(cell, idx);
+        if (!inMap(idx))
+          continue;
         frontier_flag_[toAdr(idx)] = DORMANT;
       }
       // Remove frontier from active list and update tracking state
@@ -407,6 +421,8 @@ int FrontierMap2D::countConnectUnknownGrids(const Eigen::Vector2d& pos)
 
   // Convert position to grid index and initialize search
   sdf_map_->posToIndex(pos, idx);
+  if (!inMap(idx))
+    return 0;
   cell_queue.push(idx);
   std::unordered_map<int, char> flag_visited;
   flag_visited[toAdr(idx)] = 1;
@@ -420,6 +436,8 @@ int FrontierMap2D::countConnectUnknownGrids(const Eigen::Vector2d& pos)
 
     // Examine all neighboring cells for unknown connectivity
     for (auto nbr : nbrs) {
+      if (!inMap(nbr))
+        continue;
       int adr = toAdr(nbr);
 
       // Skip cells not in unknown occupancy state or already visited
@@ -451,6 +469,8 @@ void FrontierMap2D::setForceDormantFrontier(const Vector2d& frontier_center)
 
   // Convert center position to grid index and mark as force dormant
   sdf_map_->posToIndex(frontier_center, idx);
+  if (!inMap(idx))
+    return;
   expanded.push_back(frontier_center);
   cell_queue.push(idx);
   frontier_flag_[toAdr(idx)] = FORCE_DORMANT;
@@ -463,6 +483,8 @@ void FrontierMap2D::setForceDormantFrontier(const Vector2d& frontier_center)
 
     // Examine neighbors for active or dormant frontier cells
     for (auto nbr : nbrs) {
+      if (!inMap(nbr))
+        continue;
       int adr = toAdr(nbr);
 
       // Only process cells that are currently active or dormant frontiers
@@ -482,7 +504,7 @@ void FrontierMap2D::setForceDormantFrontier(const Vector2d& frontier_center)
   for (auto it = frontiers_.begin(); it != frontiers_.end();) {
     Vector2i avg_idx;
     sdf_map_->posToIndex(it->average_, avg_idx);
-    if (frontier_flag_[toAdr(avg_idx)] == FORCE_DORMANT) {
+    if (inMap(avg_idx) && frontier_flag_[toAdr(avg_idx)] == FORCE_DORMANT) {
       it = frontiers_.erase(it);
     }
     else {
@@ -494,7 +516,7 @@ void FrontierMap2D::setForceDormantFrontier(const Vector2d& frontier_center)
   for (auto it = dormant_frontiers_.begin(); it != dormant_frontiers_.end();) {
     Vector2i avg_idx;
     sdf_map_->posToIndex(it->average_, avg_idx);
-    if (frontier_flag_[toAdr(avg_idx)] == FORCE_DORMANT) {
+    if (inMap(avg_idx) && frontier_flag_[toAdr(avg_idx)] == FORCE_DORMANT) {
       it = dormant_frontiers_.erase(it);
     }
     else {

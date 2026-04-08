@@ -319,7 +319,7 @@ export ROS_MASTER_URI=http://192.168.123.18:11311
 export ROS_IP=$(hostname -I | awk '{print $1}')
 unset ROS_HOSTNAME
 
-export TARGET_LABEL="chair"
+export TARGET_LABEL="storage bin"
 export ODOM_TOPIC=/apexnav/odom
 export SENSOR_POSE_TOPIC=/apexnav/sensor_pose
 export RGB_TOPIC=/camera/color/image_raw

@@ -5,7 +5,8 @@
   <arg name="is_real_world" default="true"/>
   <arg name="target_label" default="potted plant"/>
   <arg name="auto_start_vln" default="true"/>
-  <arg name="auto_start_delay" default="5.0"/>
+  <arg name="auto_start_delay" default="1.0"/>
+  <arg name="wait_for_init_motion" default="true"/>
   <arg name="map_skip_pixel" default="1"/>
   <arg name="filter_min_height" default="0.05"/>
   <arg name="filter_max_height" default="1.5"/>
@@ -21,11 +22,24 @@
   <arg name="frontier_allow_unknown" default="true"/>
   <arg name="object_min_observation_num" default="1"/>
   <arg name="min_object_camera_pitch" default="0.0"/>
+  <arg name="object_reach_distance" default="0.20"/>
+  <arg name="object_search_distances" default="[0.20,0.35,0.50]"/>
 
   <arg name="odom_topic" default="/apexnav/odom"/>
   <arg name="sensor_pose_topic" default="/apexnav/sensor_pose"/>
   <arg name="depth_topic" default="/apexnav/perception/aligned_depth_to_color/image_raw"/>
   <arg name="cmd_vel_topic" default="/cmd_vel"/>
+  <arg name="need_init" default="true"/>
+  <arg name="init_rotation_turns" default="1.0"/>
+  <arg name="init_rotation_speed" default="0.5235987756"/>
+  <arg name="init_rotation_linear_speed" default="0.06"/>
+  <arg name="max_correction_vel" default="0.70"/>
+  <arg name="max_correction_omega" default="1.80"/>
+  <arg name="cmd_smoothing_alpha" default="0.35"/>
+  <arg name="tracking_turn_slowdown_yaw" default="0.35"/>
+  <arg name="tracking_turn_linear_scale" default="0.45"/>
+  <arg name="tracking_turn_min_omega" default="0.35"/>
+  <arg name="tracking_turn_min_linear" default="0.05"/>
 
   <arg name="camera_cx" default="216.03964233398438"/>
   <arg name="camera_cy" default="122.1353988647461"/>
@@ -45,6 +59,7 @@
     <arg name="fy_" value="$(arg camera_fy)"/>
     <arg name="auto_start_vln_" value="$(arg auto_start_vln)"/>
     <arg name="auto_start_delay_" value="$(arg auto_start_delay)"/>
+    <arg name="wait_for_init_motion_" value="$(arg wait_for_init_motion)"/>
     <arg name="skip_pixel_" value="$(arg map_skip_pixel)"/>
     <arg name="filter_min_height_" value="$(arg filter_min_height)"/>
     <arg name="filter_max_height_" value="$(arg filter_max_height)"/>
@@ -60,6 +75,8 @@
     <arg name="frontier_allow_unknown_" value="$(arg frontier_allow_unknown)"/>
     <arg name="object_min_observation_num_" value="$(arg object_min_observation_num)"/>
     <arg name="min_object_camera_pitch_" value="$(arg min_object_camera_pitch)"/>
+    <arg name="object_reach_distance_" value="$(arg object_reach_distance)"/>
+    <arg name="object_search_distances_" value="$(arg object_search_distances)"/>
   </include>
 
   <node pkg="trajectory_manager" name="traj_server_node" type="traj_server" output="screen">
@@ -68,9 +85,17 @@
     <remap from="~trajectory" to="/planning/trajectory"/>
     <remap from="~cmd_vel" to="$(arg cmd_vel_topic)"/>
 
-    <param name="need_init" value="false" type="bool"/>
-    <param name="max_correction_vel" value="1.0" type="double"/>
-    <param name="max_correction_omega" value="1.57" type="double"/>
+    <param name="need_init" value="$(arg need_init)" type="bool"/>
+    <param name="init_rotation_turns" value="$(arg init_rotation_turns)" type="double"/>
+    <param name="init_rotation_speed" value="$(arg init_rotation_speed)" type="double"/>
+    <param name="init_rotation_linear_speed" value="$(arg init_rotation_linear_speed)" type="double"/>
+    <param name="max_correction_vel" value="$(arg max_correction_vel)" type="double"/>
+    <param name="max_correction_omega" value="$(arg max_correction_omega)" type="double"/>
+    <param name="cmd_smoothing_alpha" value="$(arg cmd_smoothing_alpha)" type="double"/>
+    <param name="tracking_turn_slowdown_yaw" value="$(arg tracking_turn_slowdown_yaw)" type="double"/>
+    <param name="tracking_turn_linear_scale" value="$(arg tracking_turn_linear_scale)" type="double"/>
+    <param name="tracking_turn_min_omega" value="$(arg tracking_turn_min_omega)" type="double"/>
+    <param name="tracking_turn_min_linear" value="$(arg tracking_turn_min_linear)" type="double"/>
   </node>
 
   <node name="label_publisher"

@@ -173,13 +173,23 @@ void SDFMap2D::inputDepthCloud2D(const pcl::PointCloud<pcl::PointXY>::Ptr& point
   int point_num = points->points.size();
   if (point_num == 0)
     return;
-    
+
   // Initialize raycast tracking and clear occupancy updates
   md_->raycast_num_ += 1;
   md_->occupancy_need_clear_.clear();
 
   // Convert 3D camera position to 2D sensor position
   Eigen::Vector2d sensor_pos = Eigen::Vector2d(camera_pos(0), camera_pos(1));
+  if (!isInMap(sensor_pos)) {
+    Eigen::Vector2i sensor_idx;
+    posToIndex(sensor_pos, sensor_idx);
+    boundIndex(sensor_idx);
+    indexToPos(sensor_idx, sensor_pos);
+    ROS_WARN_THROTTLE(1.0,
+        "[SDFMap2D] Sensor pose is outside map boundary. Clamp to nearest valid cell: (%.2f, %.2f)",
+        sensor_pos(0),
+        sensor_pos(1));
+  }
   Eigen::Vector2d update_mind = sensor_pos;
   Eigen::Vector2d update_maxd = sensor_pos;
 
@@ -197,6 +207,16 @@ void SDFMap2D::inputDepthCloud2D(const pcl::PointCloud<pcl::PointXY>::Ptr& point
   int vox_adr;
   double length;
   std::unordered_map<int, char> flag_occ, flag_free;
+  auto cacheFreeGrid = [&](const Eigen::Vector2i& grid_idx) {
+    if (!isInMap(grid_idx))
+      return;
+    const int adr = toAddress(grid_idx);
+    setCacheOccupancy(adr, 0);
+    if (!flag_free.count(adr)) {
+      flag_free[adr] = 1;
+      free_grids.push_back(grid_idx);
+    }
+  };
 
   // First pass: Mark all occupied grids from depth points
   for (int i = 0; i < point_num; ++i) {
@@ -223,6 +243,8 @@ void SDFMap2D::inputDepthCloud2D(const pcl::PointCloud<pcl::PointXY>::Ptr& point
         tmp_flag = 1;
     }
     posToIndex(pt_w, idx);
+    if (!isInMap(idx))
+      boundIndex(idx);
     vox_adr = toAddress(idx);
     if (tmp_flag)
       flag_occ[vox_adr] = 1;  // Mark as occupied in hash map
@@ -253,6 +275,8 @@ void SDFMap2D::inputDepthCloud2D(const pcl::PointCloud<pcl::PointXY>::Ptr& point
         tmp_flag = 1;
     }
     posToIndex(pt_w, idx);
+    if (!isInMap(idx))
+      boundIndex(idx);
     vox_adr = toAddress(idx);
     if (tmp_flag == 1)
       setCacheOccupancy(vox_adr, tmp_flag);
@@ -274,43 +298,31 @@ void SDFMap2D::inputDepthCloud2D(const pcl::PointCloud<pcl::PointXY>::Ptr& point
       // Ray mode 0: Cast from point to sensor
       caster_->input(pt_w, sensor_pos);
       caster_->nextId(idx);
-      setCacheOccupancy(toAddress(idx), 0);
-      if (!flag_free.count(toAddress(idx))) {
-        flag_free[toAddress(idx)] = 1;
-        free_grids.push_back(idx);
-      }
+      cacheFreeGrid(idx);
       while (caster_->nextId(idx)) {
+        if (!isInMap(idx))
+          break;
         int adr = toAddress(idx);
         if (flag_occ.count(adr) && flag_occ[adr] == 1)  // Skip if marked as occupied
           continue;
         if (md_->virtual_ground_buffer_[adr])  // Skip virtual ground
           continue;
-        setCacheOccupancy(adr, 0);
-        if (!flag_free.count(adr)) {
-          flag_free[adr] = 1;
-          free_grids.push_back(idx);
-        }
+        cacheFreeGrid(idx);
       }
-      setCacheOccupancy(toAddress(idx), 0);
-      if (!flag_free.count(toAddress(idx))) {
-        flag_free[toAddress(idx)] = 1;
-        free_grids.push_back(idx);
-      }
+      cacheFreeGrid(idx);
     }
     else {
       // Ray mode 1: Cast from sensor to point
       caster_->input(sensor_pos, pt_w);
       while (caster_->nextId(idx)) {
+        if (!isInMap(idx))
+          continue;
         int adr = toAddress(idx);
         if (flag_occ.count(adr) && flag_occ[adr] == 1)  // Stop if hit occupied grid
           break;
         if (md_->virtual_ground_buffer_[adr])  // Stop at virtual ground
           break;
-        setCacheOccupancy(adr, 0);
-        if (!flag_free.count(adr)) {
-          flag_free[adr] = 1;
-          free_grids.push_back(idx);
-        }
+        cacheFreeGrid(idx);
       }
     }
   }
@@ -320,6 +332,8 @@ void SDFMap2D::inputDepthCloud2D(const pcl::PointCloud<pcl::PointXY>::Ptr& point
   md_->local_update_maxd_ = update_maxd;
   posToIndex(md_->local_update_mind_, md_->local_update_min_);
   posToIndex(md_->local_update_maxd_, md_->local_update_max_);
+  boundIndex(md_->local_update_min_);
+  boundIndex(md_->local_update_max_);
   
   // Expand global update boundary to include current update
   for (int k = 0; k < 2; ++k) {
@@ -365,6 +379,8 @@ void SDFMap2D::setForceOccGrid(const Eigen::Vector2d& pos)
   // Force a grid cell to be occupied (used for debugging or special cases)
   Eigen::Vector2i idx;
   posToIndex(pos, idx);
+  if (!isInMap(idx))
+    boundIndex(idx);
   int adr = toAddress(idx);
   md_->occupancy_buffer_[adr] = mp_->clamp_max_log_;
 }
@@ -515,6 +531,8 @@ void SDFMap2D::clearAndInflateLocalMap()
   vector<Eigen::Vector2i> inf_pts;
   Eigen::Vector2i range_min = md_->local_update_min_;
   Eigen::Vector2i range_max = md_->local_update_max_;
+  boundIndex(range_min);
+  boundIndex(range_max);
 
   // Clear inflation for voxels that changed from occupied to free
   for (auto idx : md_->occupancy_need_clear_) {

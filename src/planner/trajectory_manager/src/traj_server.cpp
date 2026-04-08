@@ -6,6 +6,7 @@
 #include <nav_msgs/Odometry.h>
 #include <visualization_msgs/Marker.h>
 #include <std_msgs/Empty.h>
+#include <std_msgs/Bool.h>
 #include <std_msgs/Float32.h>
 #include "controller/mpc.h"
 
@@ -24,8 +25,27 @@ public:
     target_yaw_ = 0.0;
     bool need_init;
     nh.param("need_init", need_init, false);
+    need_init_ = need_init;
     nh.param("max_correction_vel", max_correction_vel_, 0.6);
     nh.param("max_correction_omega", max_correction_omega_, 1.2);
+    nh.param("init_rotation_turns", init_rotation_turns_, 1.0);
+    nh.param("init_rotation_speed", init_rotation_speed_, M_PI / 6.0);
+    nh.param("init_rotation_linear_speed", init_rotation_linear_speed_, 0.0);
+    nh.param("init_rotation_min_duration_scale", init_rotation_min_duration_scale_, 0.85);
+    nh.param("init_rotation_delta_threshold", init_rotation_delta_threshold_, 0.01);
+    nh.param("init_rotation_boost_delay", init_rotation_boost_delay_, 1.5);
+    nh.param("init_rotation_boost_min_yaw", init_rotation_boost_min_yaw_, 0.20);
+    nh.param("init_rotation_boost_speed", init_rotation_boost_speed_, 0.85);
+    nh.param("init_rotation_boost_linear_speed", init_rotation_boost_linear_speed_, 0.10);
+    nh.param("init_rotation_force_finish_scale", init_rotation_force_finish_scale_, 1.8);
+    nh.param("cmd_smoothing_alpha", cmd_smoothing_alpha_, 1.0);
+    nh.param("tracking_turn_slowdown_yaw", tracking_turn_slowdown_yaw_, M_PI);
+    nh.param("tracking_turn_linear_scale", tracking_turn_linear_scale_, 1.0);
+    nh.param("tracking_turn_min_omega", tracking_turn_min_omega_, 0.0);
+    nh.param("tracking_turn_min_linear", tracking_turn_min_linear_, 0.0);
+    cmd_smoothing_alpha_ = std::max(0.0, std::min(1.0, cmd_smoothing_alpha_));
+    tracking_turn_linear_scale_ = std::max(0.0, std::min(1.0, tracking_turn_linear_scale_));
+    tracking_turn_min_linear_ = std::max(0.0, tracking_turn_min_linear_);
     traj_sub_ = nh_.subscribe("trajectory", 10, &TrajectoryServer::polyTrajCallback, this);
     odom_sub_ = nh_.subscribe("odometry", 10, &TrajectoryServer::odometryCallback, this);
     stop_sub_ = nh_.subscribe("/traj_server/stop", 10, &TrajectoryServer::stopCallback, this);
@@ -35,10 +55,11 @@ public:
     vel_cmd_pub_ = nh_.advertise<geometry_msgs::Twist>("cmd_vel", 10);
     traj_vis_pub_ = nh_.advertise<visualization_msgs::Marker>("/travel_traj", 10);
     current_desire_pub_ = nh_.advertise<geometry_msgs::Pose>("/current_desire", 10);
+    init_done_pub_ = nh_.advertise<std_msgs::Bool>("/traj_server/init_done", 1, true);
     vis_timer_ = nh_.createTimer(ros::Duration(0.20), &TrajectoryServer::visCallback, this);
     cmd_timer_ = nh_.createTimer(ros::Duration(0.02), &TrajectoryServer::cmdCallBack, this);
     init_cmd_timer_ =
-        nh_.createTimer(ros::Duration(0.1), &TrajectoryServer::initCmdCallback, this, false, false);
+        nh_.createTimer(ros::Duration(0.02), &TrajectoryServer::initCmdCallback, this, false, false);
     std::cout << "[traj_server] TrajectoryServer initialized, waiting for messages..." << std::endl;
 
     nh.param("mpc/predict_steps", mpc_N_, -1);
@@ -51,11 +72,14 @@ public:
     mpc_controller_->init(nh_);
     xref_.resize(mpc_N_);
 
-    if (need_init) {
+    publishInitDone(!need_init_);
+
+    if (need_init_) {
       init_state_ = 0;
       init_rotation_started_ = false;
       rotation_accum_ = 0.0;
       last_odom_yaw_ = 0.0;
+      init_rotation_start_time_ = ros::Time(0);
       init_cmd_timer_.start();
     }
   }
@@ -71,22 +95,71 @@ public:
             last_odom_yaw_ = odom_yaw_;
             rotation_accum_ = 0.0;
             init_rotation_started_ = true;
+            init_rotation_start_time_ = ros::Time::now();
           }
 
           // publish rotation command
-          twist_msg.angular.z = M_PI / 6;  // rotation speed
+          const double target_rotation = init_rotation_turns_ * 2.0 * M_PI;
+          const double target_duration =
+              target_rotation / std::max(1e-3, std::abs(init_rotation_speed_));
+          const double min_duration = init_rotation_min_duration_scale_ * target_duration;
+          const double force_finish_duration =
+              std::max(min_duration + 1.0, init_rotation_force_finish_scale_ * target_duration);
+          const double elapsed = init_rotation_start_time_.isZero()
+                                     ? 0.0
+                                     : (ros::Time::now() - init_rotation_start_time_).toSec();
+
+          double commanded_linear = init_rotation_linear_speed_;
+          double commanded_angular = init_rotation_speed_;
+          if (elapsed >= init_rotation_boost_delay_ &&
+              rotation_accum_ < init_rotation_boost_min_yaw_) {
+            commanded_linear = std::max(commanded_linear, init_rotation_boost_linear_speed_);
+            commanded_angular = std::copysign(
+                std::max(std::abs(commanded_angular), init_rotation_boost_speed_),
+                commanded_angular == 0.0 ? 1.0 : commanded_angular);
+            ROS_WARN_THROTTLE(1.0,
+                "[traj_server] Init scan seems stuck (yaw_accum=%.2f rad after %.2f s). Boost cmd to linear.x=%.2f angular.z=%.2f",
+                rotation_accum_,
+                elapsed,
+                commanded_linear,
+                commanded_angular);
+          }
+
+          twist_msg.linear.x = commanded_linear;
+          twist_msg.angular.z = commanded_angular;
           vel_cmd_pub_.publish(twist_msg);
 
           // accumulate yaw change using shortest-angle difference
           double delta = atan2(sin(odom_yaw_ - last_odom_yaw_), cos(odom_yaw_ - last_odom_yaw_));
-          rotation_accum_ += fabs(delta);
+          if (fabs(delta) >= init_rotation_delta_threshold_) {
+            rotation_accum_ += fabs(delta);
+          }
           last_odom_yaw_ = odom_yaw_;
 
-          // Stop after approximately one full rotation
-          if (rotation_accum_ >= 2.0 * M_PI - 0.05) {
+          if (rotation_accum_ >= target_rotation - 0.05 && elapsed >= min_duration) {
             twist_msg.angular.z = 0.0;
+            twist_msg.linear.x = 0.0;
             vel_cmd_pub_.publish(twist_msg);
             init_state_++;
+          }
+          else if (elapsed >= force_finish_duration) {
+            ROS_WARN(
+                "[traj_server] Force-complete init scan after %.2f s (yaw_accum=%.2f / %.2f rad). Continue to exploration to avoid deadlock.",
+                elapsed,
+                rotation_accum_,
+                target_rotation);
+            twist_msg.angular.z = 0.0;
+            twist_msg.linear.x = 0.0;
+            vel_cmd_pub_.publish(twist_msg);
+            init_state_++;
+          }
+          else {
+            ROS_INFO_THROTTLE(1.0,
+                "[traj_server] Init scan progress: yaw_accum=%.2f / %.2f rad, elapsed=%.2f / %.2f s",
+                rotation_accum_,
+                target_rotation,
+                elapsed,
+                min_duration);
           }
         }
         else {
@@ -98,7 +171,9 @@ public:
 
       case 1: {
         twist_msg.linear.x = 0.0;
+        twist_msg.angular.z = 0.0;
         vel_cmd_pub_.publish(twist_msg);
+        publishInitDone(true);
         init_cmd_timer_.stop();
       } break;
 
@@ -178,6 +253,19 @@ public:
     ros::Time time_now = ros::Time::now();
     double t_stop = (time_now - start_time_).toSec();
     traj_duration_ = min(t_stop, traj_duration_);
+    receive_traj_ = false;
+    has_target_angle_ = false;
+    resetTrackingCommandFilter();
+
+    geometry_msgs::Twist twist_msg;
+    twist_msg.linear.x = 0.0;
+    twist_msg.linear.y = 0.0;
+    twist_msg.linear.z = 0.0;
+    twist_msg.angular.x = 0.0;
+    twist_msg.angular.y = 0.0;
+    twist_msg.angular.z = 0.0;
+    vel_cmd_pub_.publish(twist_msg);
+    ROS_INFO("[traj_server] Emergency stop: cleared active trajectory and target-angle rotation.");
   }
 
   void targetAngleCallback(const std_msgs::Float32ConstPtr& msg)
@@ -220,6 +308,7 @@ public:
       twist_msg.linear.x = 0.0;
       twist_msg.angular.z = 0.0;
       vel_cmd_pub_.publish(twist_msg);  // Publish zero velocity
+      resetTrackingCommandFilter();
       receive_traj_ = false;            // Reset flag so that no more commands are published
       return;
     }
@@ -247,6 +336,16 @@ public:
       mpc_controller_->setOdom(
           Eigen::Vector4d(odom_pos_(0), odom_pos_(1), odom_yaw_, odom_linear_vel_.head(2).norm()));
       cmd = mpc_controller_->calCmd(xref_);
+      Eigen::Vector3d current_desire_pos = traj_->getPos(elapsed_time);
+      Eigen::Vector3d current_desire_vel = traj_->getVel(elapsed_time);
+      double current_desire_yaw = atan2(current_desire_vel(1), current_desire_vel(0));
+      double yaw_error =
+          std::atan2(std::sin(current_desire_yaw - odom_yaw_), std::cos(current_desire_yaw - odom_yaw_));
+      if (std::abs(yaw_error) > tracking_turn_slowdown_yaw_) {
+        cmd(0) *= tracking_turn_linear_scale_;
+      }
+      enforceTurningCrawl(cmd(0), cmd(1));
+      smoothTrackingCommand(cmd(0), cmd(1));
       geometry_msgs::Twist twist_msg;
       twist_msg.linear.x = cmd(0);
       twist_msg.linear.y = 0.0;
@@ -258,9 +357,6 @@ public:
 
       // Publish current desired pose
       geometry_msgs::Pose desire_pose;
-      Eigen::Vector3d current_desire_pos = traj_->getPos(elapsed_time);
-      Eigen::Vector3d current_desire_vel = traj_->getVel(elapsed_time);
-      double current_desire_yaw = atan2(current_desire_vel(1), current_desire_vel(0));
 
       desire_pose.position.x = current_desire_pos(0);
       desire_pose.position.y = current_desire_pos(1);
@@ -300,6 +396,16 @@ public:
       mpc_controller_->setOdom(
           Eigen::Vector4d(odom_pos_(0), odom_pos_(1), odom_yaw_, odom_linear_vel_.head(2).norm()));
       cmd = mpc_controller_->calCmd(xref_);
+      Eigen::Vector3d current_desire_pos = traj_->getPos(elapsed_time);
+      Eigen::Vector3d current_desire_vel = traj_->getVel(elapsed_time);
+      double current_desire_yaw = atan2(current_desire_vel(1), current_desire_vel(0));
+      double yaw_error =
+          std::atan2(std::sin(current_desire_yaw - odom_yaw_), std::cos(current_desire_yaw - odom_yaw_));
+      if (std::abs(yaw_error) > tracking_turn_slowdown_yaw_) {
+        cmd(0) *= tracking_turn_linear_scale_;
+      }
+      enforceTurningCrawl(cmd(0), cmd(1));
+      smoothTrackingCommand(cmd(0), cmd(1));
       geometry_msgs::Twist twist_msg;
       twist_msg.linear.x = cmd(0);
       twist_msg.linear.y = 0.0;
@@ -311,9 +417,6 @@ public:
 
       // Publish current desired pose
       geometry_msgs::Pose desire_pose;
-      Eigen::Vector3d current_desire_pos = traj_->getPos(elapsed_time);
-      Eigen::Vector3d current_desire_vel = traj_->getVel(elapsed_time);
-      double current_desire_yaw = atan2(current_desire_vel(1), current_desire_vel(0));
 
       desire_pose.position.x = current_desire_pos(0);
       desire_pose.position.y = current_desire_pos(1);
@@ -349,6 +452,7 @@ public:
       twist_msg.linear.x = 0.0;
       twist_msg.angular.z = 0.0;
       vel_cmd_pub_.publish(twist_msg);
+      resetTrackingCommandFilter();
 
       has_target_angle_ = false;
       ROS_INFO("Reached target angle: %.3f radians (%.1f degrees)", target_yaw_,
@@ -381,6 +485,52 @@ public:
           odom_yaw_ * 180.0 / M_PI, target_yaw_ * 180.0 / M_PI, yaw_error * 180.0 / M_PI,
           angular_velocity);
     }
+  }
+
+  void smoothTrackingCommand(double& linear_cmd, double& angular_cmd)
+  {
+    if (!has_last_tracking_cmd_ || cmd_smoothing_alpha_ >= 1.0 - 1e-6) {
+      last_tracking_linear_cmd_ = linear_cmd;
+      last_tracking_angular_cmd_ = angular_cmd;
+      has_last_tracking_cmd_ = true;
+      return;
+    }
+
+    linear_cmd =
+        cmd_smoothing_alpha_ * linear_cmd + (1.0 - cmd_smoothing_alpha_) * last_tracking_linear_cmd_;
+    angular_cmd = cmd_smoothing_alpha_ * angular_cmd +
+                  (1.0 - cmd_smoothing_alpha_) * last_tracking_angular_cmd_;
+    last_tracking_linear_cmd_ = linear_cmd;
+    last_tracking_angular_cmd_ = angular_cmd;
+  }
+
+  void resetTrackingCommandFilter()
+  {
+    has_last_tracking_cmd_ = false;
+    last_tracking_linear_cmd_ = 0.0;
+    last_tracking_angular_cmd_ = 0.0;
+  }
+
+  void enforceTurningCrawl(double& linear_cmd, const double angular_cmd)
+  {
+    if (tracking_turn_min_linear_ <= 1e-6 || std::abs(angular_cmd) < tracking_turn_min_omega_) {
+      return;
+    }
+
+    if (std::abs(linear_cmd) < tracking_turn_min_linear_) {
+      linear_cmd = tracking_turn_min_linear_;
+      ROS_WARN_THROTTLE(1.0,
+          "[traj_server] Boost linear.x to %.2f m/s so GO2 can step while turning (angular.z=%.2f)",
+          linear_cmd,
+          angular_cmd);
+    }
+  }
+
+  void publishInitDone(bool done)
+  {
+    std_msgs::Bool msg;
+    msg.data = done;
+    init_done_pub_.publish(msg);
   }
 
   void publishRobotMarker()
@@ -488,7 +638,7 @@ public:
 private:
   ros::NodeHandle nh_;
   ros::Subscriber traj_sub_, odom_sub_, stop_sub_, target_angle_sub_;
-  ros::Publisher vel_cmd_pub_, robot_marker_pub_, traj_vis_pub_, current_desire_pub_;
+  ros::Publisher vel_cmd_pub_, robot_marker_pub_, traj_vis_pub_, current_desire_pub_, init_done_pub_;
   ros::Timer cmd_timer_, vis_timer_, init_cmd_timer_;
 
   // Trajectory Data
@@ -517,11 +667,31 @@ private:
   double replan_time_ = 0.5;
   vector<Eigen::Vector3d> traj_real_;
   int init_state_;
+  bool need_init_;
   // init rotation: prefer odom-based stopping (accumulate yaw change);
   bool init_rotation_started_;
   double rotation_accum_;  // accumulated absolute yaw change (rad)
   double last_odom_yaw_;   // last odom yaw used for accumulation
+  ros::Time init_rotation_start_time_;
   double max_correction_vel_, max_correction_omega_;
+  double init_rotation_turns_;
+  double init_rotation_speed_;
+  double init_rotation_linear_speed_;
+  double init_rotation_min_duration_scale_;
+  double init_rotation_delta_threshold_;
+  double init_rotation_boost_delay_;
+  double init_rotation_boost_min_yaw_;
+  double init_rotation_boost_speed_;
+  double init_rotation_boost_linear_speed_;
+  double init_rotation_force_finish_scale_;
+  double cmd_smoothing_alpha_;
+  double tracking_turn_slowdown_yaw_;
+  double tracking_turn_linear_scale_;
+  double tracking_turn_min_omega_;
+  double tracking_turn_min_linear_;
+  bool has_last_tracking_cmd_{ false };
+  double last_tracking_linear_cmd_{ 0.0 };
+  double last_tracking_angular_cmd_{ 0.0 };
 };
 
 int main(int argc, char** argv)

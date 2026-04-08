@@ -17,6 +17,7 @@
 #include <geometry_msgs/PoseWithCovarianceStamped.h>
 #include <nav_msgs/Odometry.h>
 #include <std_msgs/Float64.h>
+#include <std_msgs/Bool.h>
 #include <std_msgs/Int32.h>
 #include <std_msgs/Empty.h>
 #include <visualization_msgs/Marker.h>
@@ -120,6 +121,7 @@ private:
   ros::NodeHandle node_;
   ros::Timer exec_timer_, frontier_timer_, safety_timer_;
   ros::Subscriber trigger_sub_, goal_sub_, odom_sub_, confidence_threshold_sub_;
+  ros::Subscriber init_motion_sub_;
   ros::Subscriber traj_finish_sub_;  // TODO: Subscribe to trajectory execution status
   
   ros::Publisher ros_state_pub_, expl_state_pub_, expl_result_pub_;
@@ -133,6 +135,8 @@ private:
   // Trajectory state is tracked in fd_->static_state_
   bool auto_start_vln_{false};
   double auto_start_delay_{5.0};
+  bool wait_for_init_motion_{true};
+  bool init_motion_done_{false};
   double no_frontier_retry_window_{20.0};
   double no_frontier_retry_interval_{1.0};
   int no_frontier_retry_limit_{20};
@@ -142,6 +146,7 @@ private:
   ros::Time plan_retry_after_;
   bool wait_trigger_started_{false};
   bool has_executed_traj_{false};
+  double object_reach_distance_{FSMConstantsReal::REACH_DISTANCE};
   double local_target_distance_{1.2};
   double local_target_distance_min_{0.45};
   double local_target_distance_step_{0.25};
@@ -180,6 +185,7 @@ private:
   void goalCallback(const geometry_msgs::PoseWithCovarianceStamped::ConstPtr& msg);
   void odometryCallback(const nav_msgs::OdometryConstPtr& msg);
   void confidenceThresholdCallback(const std_msgs::Float64ConstPtr& msg);
+  void initMotionCallback(const std_msgs::BoolConstPtr& msg);
   void trajectoryFinishCallback(const std_msgs::EmptyConstPtr& msg);  // TODO: Define proper msg type
 
 public:

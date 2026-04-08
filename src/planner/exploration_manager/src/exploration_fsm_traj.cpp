@@ -28,9 +28,11 @@ void ExplorationFSMReal::init(ros::NodeHandle& nh)
   nh.param("fsm/replan_timeout", fp_->replan_timeout_, 2.0);
   nh.param("fsm/auto_start_vln", auto_start_vln_, false);
   nh.param("fsm/auto_start_delay", auto_start_delay_, 5.0);
+  nh.param("fsm/wait_for_init_motion", wait_for_init_motion_, true);
   nh.param("fsm/no_frontier_retry_window", no_frontier_retry_window_, 20.0);
   nh.param("fsm/no_frontier_retry_interval", no_frontier_retry_interval_, 1.0);
   nh.param("fsm/no_frontier_retry_limit", no_frontier_retry_limit_, 20);
+  nh.param("fsm/object_reach_distance", object_reach_distance_, FSMConstantsReal::REACH_DISTANCE);
   nh.param("fsm/local_target_distance", local_target_distance_, 1.2);
   nh.param("fsm/local_target_distance_min", local_target_distance_min_, 0.45);
   nh.param("fsm/local_target_distance_step", local_target_distance_step_, 0.25);
@@ -54,6 +56,8 @@ void ExplorationFSMReal::init(ros::NodeHandle& nh)
   odom_sub_ = nh.subscribe("/odom_world", 10, &ExplorationFSMReal::odometryCallback, this);
   confidence_threshold_sub_ = nh.subscribe(
       "/detector/confidence_threshold", 10, &ExplorationFSMReal::confidenceThresholdCallback, this);
+  init_motion_sub_ =
+      nh.subscribe("/traj_server/init_done", 10, &ExplorationFSMReal::initMotionCallback, this);
 
   /* ROS Publisher */
   ros_state_pub_ = nh.advertise<std_msgs::Int32>("/ros/state", 10);
@@ -103,6 +107,12 @@ void ExplorationFSMReal::FSMCallback(const ros::TimerEvent& e)
     }
 
     case RealFSM::State::WAIT_TRIGGER: {
+      if (wait_for_init_motion_ && !init_motion_done_) {
+        wait_trigger_started_ = false;
+        ROS_WARN_THROTTLE(1.0, "[Real] Waiting for initial scan motion to finish...");
+        break;
+      }
+
       if (auto_start_vln_) {
         if (!wait_trigger_started_) {
           wait_trigger_start_time_ = ros::Time::now();
@@ -134,6 +144,7 @@ void ExplorationFSMReal::FSMCallback(const ros::TimerEvent& e)
     case RealFSM::State::FINISH: {
       fd_->static_state_ = true;
       if (!fd_->have_finished_) {
+        emergencyStop();
         fd_->have_finished_ = true;
         clearVisMarker();
       }
@@ -201,6 +212,7 @@ void ExplorationFSMReal::FSMCallback(const ros::TimerEvent& e)
         transitState(RealFSM::State::EXEC_TRAJ, "FSM");
       }
       else {  // TrajPlannerResult::MISSION_COMPLETE
+        emergencyStop();
         transitState(RealFSM::State::FINISH, "FSM");
       }
 
@@ -322,16 +334,19 @@ TrajPlannerResult ExplorationFSMReal::callTrajectoryPlanner()
 
   for (size_t i = 0; i < local_target_distances.size(); ++i) {
     const double local_distance = local_target_distances[i];
-    Eigen::Vector2d goal_pos = expl_manager_->ed_->next_pos_;
+    const Eigen::Vector2d final_goal_pos = expl_manager_->ed_->next_pos_;
+    Eigen::Vector2d goal_pos = final_goal_pos;
     double goal_yaw = 0.0;
-    selectLocalTarget(fd_->start_pt_.head(2), path, local_distance, goal_pos, goal_yaw);
 
-    // Check if reached object
     if (fd_->final_result_ == FINAL_RESULT::SEARCH_OBJECT &&
-        (fd_->start_pt_.head(2) - goal_pos).norm() < 0.25) {
-      ROS_ERROR("[Real] Reach the object successfully!");
+        (fd_->start_pt_.head(2) - final_goal_pos).norm() < object_reach_distance_) {
+      ROS_WARN("[Real] Reach the object successfully within %.2f m. Stop now!",
+          object_reach_distance_);
+      emergencyStop();
       return TrajPlannerResult::MISSION_COMPLETE;
     }
+
+    selectLocalTarget(fd_->start_pt_.head(2), path, local_distance, goal_pos, goal_yaw);
 
     // Prepare state for trajectory planning
     Eigen::VectorXd goal_state(5), current_state(5);
@@ -609,6 +624,15 @@ void ExplorationFSMReal::confidenceThresholdCallback(const std_msgs::Float64Cons
   fd_->have_confidence_ = true;
   expl_manager_->sdf_map_->object_map2d_->setConfidenceThreshold(msg->data);
   ROS_INFO("[Real] Confidence threshold set to: %.2f", msg->data);
+}
+
+void ExplorationFSMReal::initMotionCallback(const std_msgs::BoolConstPtr& msg)
+{
+  init_motion_done_ = msg->data;
+  if (init_motion_done_) {
+    wait_trigger_started_ = false;
+    ROS_INFO("[Real] Initial scan motion finished. Ready for auto-start.");
+  }
 }
 
 void ExplorationFSMReal::goalCallback(const geometry_msgs::PoseWithCovarianceStamped::ConstPtr& msg)
