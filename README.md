@@ -1,3 +1,9 @@
+<div align="right">
+
+简体中文 | [English](./README_EN.md)
+
+</div>
+
 # ApexNav-Sim2Real
 
 ApexNav GO2 真机部署手册。
