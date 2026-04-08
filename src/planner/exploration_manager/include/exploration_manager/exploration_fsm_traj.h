@@ -133,7 +133,6 @@ private:
   
   /* Trajectory execution status */
   // Trajectory state is tracked in fd_->static_state_
-  bool auto_start_vln_{false};
   double auto_start_delay_{5.0};
   bool wait_for_init_motion_{true};
   bool init_motion_done_{false};

@@ -4,8 +4,6 @@
 
   <arg name="is_real_world" default="true"/>
   <arg name="target_label" default="potted plant"/>
-  <arg name="auto_start_vln" default="true"/>
-  <arg name="auto_start_delay" default="1.0"/>
   <arg name="wait_for_init_motion" default="true"/>
   <arg name="map_skip_pixel" default="1"/>
   <arg name="filter_min_height" default="0.05"/>
@@ -57,8 +55,6 @@
     <arg name="cy_" value="$(arg camera_cy)"/>
     <arg name="fx_" value="$(arg camera_fx)"/>
     <arg name="fy_" value="$(arg camera_fy)"/>
-    <arg name="auto_start_vln_" value="$(arg auto_start_vln)"/>
-    <arg name="auto_start_delay_" value="$(arg auto_start_delay)"/>
     <arg name="wait_for_init_motion_" value="$(arg wait_for_init_motion)"/>
     <arg name="skip_pixel_" value="$(arg map_skip_pixel)"/>
     <arg name="filter_min_height_" value="$(arg filter_min_height)"/>

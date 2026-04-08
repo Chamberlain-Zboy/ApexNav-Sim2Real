@@ -26,7 +26,6 @@ void ExplorationFSMReal::init(ros::NodeHandle& nh)
   nh.param("fsm/replan_traj_end_threshold", fp_->replan_traj_end_threshold_, 1.0);
   nh.param("fsm/replan_frontier_change_delay", fp_->replan_frontier_change_delay_, 0.5);
   nh.param("fsm/replan_timeout", fp_->replan_timeout_, 2.0);
-  nh.param("fsm/auto_start_vln", auto_start_vln_, false);
   nh.param("fsm/auto_start_delay", auto_start_delay_, 5.0);
   nh.param("fsm/wait_for_init_motion", wait_for_init_motion_, true);
   nh.param("fsm/no_frontier_retry_window", no_frontier_retry_window_, 20.0);
@@ -113,31 +112,25 @@ void ExplorationFSMReal::FSMCallback(const ros::TimerEvent& e)
         break;
       }
 
-      if (auto_start_vln_) {
-        if (!wait_trigger_started_) {
-          wait_trigger_start_time_ = ros::Time::now();
-          wait_trigger_started_ = true;
-        }
-
-        const double wait_time = (ros::Time::now() - wait_trigger_start_time_).toSec();
-        if (wait_time >= auto_start_delay_) {
-          fd_->trigger_ = true;
-          auto_exploration_start_time_ = ros::Time::now();
-          plan_retry_after_ = ros::Time(0);
-          has_executed_traj_ = false;
-          startup_no_frontier_retry_count_ = 0;
-          ROS_INFO("[Real] Auto-start triggered after %.2f s.", wait_time);
-          transitState(RealFSM::State::PLAN_TRAJ, "autoStart");
-          break;
-        }
-
-        ROS_WARN_THROTTLE(
-            1.0, "[Real] Waiting for auto-start... %.2f / %.2f s", wait_time, auto_start_delay_);
+      if (!wait_trigger_started_) {
+        wait_trigger_start_time_ = ros::Time::now();
+        wait_trigger_started_ = true;
       }
-      else {
-        // Do nothing but wait for manual trigger
-        ROS_WARN_THROTTLE(1.0, "[Real] Waiting for trigger...");
+
+      const double wait_time = (ros::Time::now() - wait_trigger_start_time_).toSec();
+      if (wait_time >= auto_start_delay_) {
+        fd_->trigger_ = true;
+        auto_exploration_start_time_ = ros::Time::now();
+        plan_retry_after_ = ros::Time(0);
+        has_executed_traj_ = false;
+        startup_no_frontier_retry_count_ = 0;
+        ROS_INFO("[Real] Auto-start triggered after %.2f s.", wait_time);
+        transitState(RealFSM::State::PLAN_TRAJ, "autoStart");
+        break;
       }
+
+      ROS_WARN_THROTTLE(
+          1.0, "[Real] Waiting for auto-start... %.2f / %.2f s", wait_time, auto_start_delay_);
       break;
     }
 

@@ -1,328 +1,401 @@
-<div align="center">
-    <img src="assets/apexnav_logo_white.png" alt="ApexNav Logo" width="200">
-    <h2>An Adaptive Exploration Strategy for Zero-Shot Object Navigation with Target-centric Semantic Fusion</h2>
-    <strong>
-      <em>IEEE Robotics and Automation Letters</em>
-    </strong>
-    <br>
-        <a href="https://zager-zhang.github.io" target="_blank">Mingjie Zhang</a><sup>1, 2</sup>,
-        Yuheng Du<sup>1</sup>,
-        <a href="https://chengkaiwu.me" target="_blank">Chengkai Wu</a><sup>1</sup>,
-        Jinni Zhou<sup>1</sup>,
-        Zhenchao Qi<sup>1</sup>,
-        <a href="https://personal.hkust-gz.edu.cn/junma/people-page.html" target="_blank">Jun Ma</a><sup>1</sup>,
-        <a href="https://robotics-star.com/people" target="_blank">Boyu Zhou</a><sup>2,†</sup>
-        <p>
-        <h45>
-            <sup>1</sup> The Hong Kong University of Science and Technology (Guangzhou). &nbsp;&nbsp;
-            <br>
-            <sup>2</sup> Southern University of Science and Technology. &nbsp;&nbsp;
-            <br>
-        </h45>
-        <sup>†</sup>Corresponding Authors
-    </p>
-    <a href="https://ieeexplore.ieee.org/document/11150727"><img alt="Paper" src="https://img.shields.io/badge/Paper-IEEE-blue"/></a>
-    <a href="https://arxiv.org/abs/2504.14478"><img alt="Paper" src="https://img.shields.io/badge/Paper-arXiv-red"/></a>
-    <a href='https://robotics-star.com/ApexNav'><img src='https://img.shields.io/badge/Project_Page-ApexNav-green' alt='Project Page'></a>
+# ApexNav-Sim2Real
 
-<br>
-<br>
+ApexNav GO2 真机部署手册。
 
-<p align="center" style="font-size: 1.0em;">
-  <a href="">
-    <img src="assets/video_plant.gif" alt="apexnav_demo" width="80%">
-  </a>
-  <br>
-  <em>
-    ApexNav ensures highly <strong>reliable</strong> object navigation by leveraging <strong>Target-centric Semantic Fusion</strong>, and boosts <strong>efficiency</strong> with its <strong>Adaptive Exploration Strategy</strong>.
-  </em>
-</p>
+## 0. 文档适用情况
 
-</div>
+- ApexNav 运行在主机环境 `apexnav-real`
+- GO2 侧负责 ROS Master、定位、相机和底层控制
+- 已准备好 YOLO / GroundingDINO / SAM 等模型权重
+- 使用 `scripts/run_*_real.sh` 脚本流程，不使用 Docker
 
-## 📢 News
-- **[10/02/2026]**: ROS2 Jazzy support is now available! Thanks to [romaster93](https://github.com/romaster93) for contributing the ROS2 interface. Check out the [ros2-jazzy](https://github.com/Robotics-STAR-Lab/ApexNav/tree/ros2-jazzy) branch.
-- **[10/12/2025]**: ApexNav released real world test example code. Check out the [Real World README](./real_world_test_example/README.md) for more details.
-- **[07/09/2025]**: ApexNav has been published in the Early Access area on [IEEE Xplore](https://ieeexplore.ieee.org/document/11150727).
-- **[22/08/2025]**: Release the main algorithm of ApexNav.
-- **[18/08/2025]**: ApexNav is conditionally accepted to RA-L 2025.
+## 1. 最小输入与 TF 语义
 
-## 📜 Introduction
+ApexNav 真机最小输入只有 4 类：
 
-**[RA-L'25]** This repository maintains the implementation of "ApexNav: An Adaptive Exploration Strategy for Zero-Shot Object Navigation with Target-centric Semantic Fusion".
+- `/apexnav/odom`：机器人中心位姿，`nav_msgs/Odometry`
+- `/apexnav/sensor_pose`：相机在世界坐标系下位姿，`nav_msgs/Odometry`
+- `/camera/color/image_raw`：RGB 图像
+- `/camera/aligned_depth_to_color/image_raw`：与 RGB 对齐的深度图（`16UC1` 或 `32FC1`）
 
-The pipeline of ApexNav is detailed in the overview below.
+控制输出：
 
-<p align="center" style="font-size: 1.0em;">
-  <a href="">
-    <img src="assets/pipeline.jpg" alt="pipeline" width="80%">
-  </a>
-</p>
-Please kindly star ⭐ this project if it helps you. Thanks for your support! 💖
+- `/cmd_vel`：`geometry_msgs/Twist`
 
-## 🛠️ Installation
-> Tested on Ubuntu 20.04 with ROS Noetic and Python 3.9
+推荐 TF 语义：
 
-You need to install [ROS](https://www.ros.org/), and it is recommended to use [Anaconda](https://www.anaconda.com/) or [Miniconda](https://docs.conda.io/en/latest/miniconda.html) to manage your Python environment.
-
-### 1. Prerequisites
-
-#### 1.1 System Dependencies
-``` bash
-sudo apt update
-sudo apt-get install libarmadillo-dev libompl-dev
+```text
+world -> base_link -> lidar
+                  -> camera_link
+camera_link -> camera_color_optical_frame
 ```
 
-#### 1.2 LLM (Optional)
-> You can skip LLM configuration and directly use our pre-generated LLM output results in `llm/answers`.
+最常见错误：
 
-ollama 
-``` bash
-curl -fsSL https://ollama.com/install.sh | sh
-ollama pull qwen3:8b
-```
+- `/apexnav/sensor_pose` 使用了 `base_link` 位姿，而不是相机位姿
+- 深度图与 RGB 未对齐
+- `camera_color_optical_frame` 与深度 `camera_info` 不一致
 
-#### 1.3 External Code Dependencies
+## 2. 一次性准备
+
+如果你已经创建好 `apexnav-real`，可直接从编译开始：
+
 ```bash
-git clone git@github.com:WongKinYiu/yolov7.git # yolov7
-git clone https://github.com/IDEA-Research/GroundingDINO.git # GroundingDINO
+cd /home/ubt2204/ApexNav
+./scripts/setup_conda_real.sh
+./scripts/bootstrap_cv_bridge.sh
+./scripts/build_catkin_real.sh
+./scripts/check_apexnav_real.sh
 ```
 
-#### 1.4 Model Weights Download
+说明：
 
-Download the following model weights and place them in the `data/` directory:
-- `mobile_sam.pt`: https://github.com/ChaoningZhang/MobileSAM/tree/master/weights/mobile_sam.pt
-- `groundingdino_swint_ogc.pth`: 
-  ```bash
-  wget -O data/groundingdino_swint_ogc.pth https://github.com/IDEA-Research/GroundingDINO/releases/download/v0.1.0-alpha/groundingdino_swint_ogc.pth
-  ```
-- `yolov7-e6e.pt`: 
-  ```bash
-  wget -O data/yolov7-e6e.pt https://github.com/WongKinYiu/yolov7/releases/download/v0.1/yolov7-e6e.pt
-  ```
+- `bootstrap_cv_bridge.sh` 会克隆 `vision_opencv` 的 `noetic` 分支到 `src/vision_opencv`
+- `build_catkin_real.sh` 输出目录为 `build_real/`、`devel_real/`、`install_real/`
+- `build_catkin_real.sh` 已内置 `exploration_node` 的自动重链处理
 
+## 3. GO2 侧启动
 
-### 2. Setup Python Environment
+在开始 GO2 侧启动前，请先准备好 ApexNav 所需模型权重和依赖仓库，并确保 ApexNav 在 Habitat 仿真器中可以正常运行。
 
-#### 2.1 Clone Repository
-``` bash
-git clone git@github.com:Robotics-STAR-Lab/ApexNav.git
-cd ApexNav
-```
+下面示例 GO2 IP 为 `192.168.123.18`，请按实际地址替换。  
+`livox_ros_driver2`、`fast_lio`、`realsense2_camera` 不在当前仓库中，应位于 GO2 自身工作区。
 
-#### 2.2 Create Conda Environment
-``` bash
-conda env create -f apexnav_environment.yaml -y
-conda activate apexnav
-```
+### 终端 1：启动 ROS Master
 
-#### 2.3 Pytorch
-``` bash
-# You can use 'nvcc --version' to check your CUDA version.
-# CUDA 11.8
-pip install torch==2.5.0 torchvision==0.20.0 torchaudio==2.5.0 --index-url https://download.pytorch.org/whl/cu118
-# CUDA 12.1
-pip install torch==2.5.0 torchvision==0.20.0 torchaudio==2.5.0 --index-url https://download.pytorch.org/whl/cu121
-# CUDA 12.4
-pip install torch==2.5.0 torchvision==0.20.0 torchaudio==2.5.0 --index-url https://download.pytorch.org/whl/cu124
-```
-
-#### 2.4 Habitat Simulator
-> We recommend using habitat-lab v0.3.1
-``` bash
-# habitat-lab v0.3.1
-git clone https://github.com/facebookresearch/habitat-lab.git
-cd habitat-lab; git checkout tags/v0.3.1;
-pip install -e habitat-lab
-
-# habitat-baselines v0.3.1
-pip install -e habitat-baselines
-```
-
-**Note:** Any numpy-related errors will not affect subsequent operations, as long as `numpy==1.23.5` and `numba==0.60.0` are correctly installed.
-
-#### 2.5 Others
-``` bash
-pip install salesforce-lavis==1.0.2 # -i https://pypi.tuna.tsinghua.edu.cn/simple
-cd .. # Return to ApexNav directory
-pip install -e .
-```
-
-`pip install -e .` no longer tries to build `GroundingDINO` from Git during installation. Keep the `GroundingDINO/` repository cloned as described in section `1.3`, because the GroundingDINO server loads its config from that local checkout.
-
-**Note:** Any numpy-related errors will not affect subsequent operations, as long as `numpy==1.23.5` and `numba==0.60.0` are correctly installed.
-
-## 📥 Datasets Download
-> Official Reference: https://github.com/facebookresearch/habitat-lab/blob/main/DATASETS.md
-
-### 🏠 Scene Datasets
-**Note:** Both HM3D and MP3D scene datasets require applying for official permission first. You can refer to my commands below, and if you encounter any issues, please refer to the official documentation at https://github.com/facebookresearch/habitat-lab/blob/main/DATASETS.md.
-
-#### HM3D Scene Dataset
-1. Apply for permission at https://matterport.com/habitat-matterport-3d-research-dataset.
-2. Download https://api.matterport.com/resources/habitat/hm3d-val-habitat-v0.2.tar.
-3. Save `hm3d-val-habitat-v0.2.tar` to the `ApexNav/` directory, and the following commands will help you extract and place it in the correct location:
-``` bash
-mkdir -p data/scene_datasets/hm3d/val
-mv hm3d-val-habitat-v0.2.tar data/scene_datasets/hm3d/val/
-cd data/scene_datasets/hm3d/val
-tar -xvf hm3d-val-habitat-v0.2.tar
-rm hm3d-val-habitat-v0.2.tar
-cd ../..
-ln -s hm3d hm3d_v0.2 # Create a symbolic link for hm3d_v0.2
-```
-
-#### MP3D Scene Dataset
-1. Apply for download access at https://niessner.github.io/Matterport/.
-2. After successful application, you will receive a `download_mp.py` script, which should be run with `python2.7` to download the dataset.
-3. After downloading, place the files in `ApexNav/data/scene_datasets`.
-
-### 🎯 Task Datasets
-``` bash
-# Create necessary directory structure
-mkdir -p data/datasets/objectnav/hm3d
-mkdir -p data/datasets/objectnav/mp3d
-
-# HM3D-v0.1
-wget -O data/datasets/objectnav/hm3d/v1.zip https://dl.fbaipublicfiles.com/habitat/data/datasets/objectnav/hm3d/v1/objectnav_hm3d_v1.zip
-unzip data/datasets/objectnav/hm3d/v1.zip -d data/datasets/objectnav/hm3d && mv data/datasets/objectnav/hm3d/objectnav_hm3d_v1 data/datasets/objectnav/hm3d/v1 && rm data/datasets/objectnav/hm3d/v1.zip
-
-# HM3D-v0.2
-wget -O data/datasets/objectnav/hm3d/v2.zip https://dl.fbaipublicfiles.com/habitat/data/datasets/objectnav/hm3d/v2/objectnav_hm3d_v2.zip
-unzip data/datasets/objectnav/hm3d/v2.zip -d data/datasets/objectnav/hm3d && mv data/datasets/objectnav/hm3d/objectnav_hm3d_v2 data/datasets/objectnav/hm3d/v2 && rm data/datasets/objectnav/hm3d/v2.zip
-
-# MP3D
-wget -O data/datasets/objectnav/mp3d/v1.zip https://dl.fbaipublicfiles.com/habitat/data/datasets/objectnav/m3d/v1/objectnav_mp3d_v1.zip
-unzip data/datasets/objectnav/mp3d/v1.zip -d data/datasets/objectnav/mp3d/v1 && rm data/datasets/objectnav/mp3d/v1.zip
-```
-
-<details>
-<summary>Make sure that the folder `data` structure has the following structure:</summary>
-
-```
-data
-├── datasets
-│   └── objectnav
-│       ├── hm3d
-│       │   ├── v1
-│       │   │   ├── train
-│       │   │   ├── val
-│       │   │   └── val_mini
-│       │   └── v2
-│       │       ├── train
-│       │       ├── val
-│       │       └── val_mini
-│       └── mp3d
-│           └── v1
-│               ├── train
-│               ├── val
-│               └── val_mini
-├── scene_datasets
-│   ├── hm3d
-│   │   └── val
-│   │       ├── 00800-TEEsavR23oF
-│   │       ├── 00801-HaxA7YrQdEC
-│   │       ├── .....
-│   ├── hm3d_v0.2 -> hm3d
-│   └── mp3d
-│       ├── 17DRP5sb8fy
-│       ├── 1LXtFkjw3qL
-│       ├── .....
-├── groundingdino_swint_ogc.pth
-├── mobile_sam.pt
-└── yolov7-e6e.pt
-```
-
-Note that `train` and `val_mini` are not required and you can choose to delete them.
-</details>
-
-## 🚀 Usage
-> All following commands should be run in the `apexnav` conda environment
-### ROS Compilation
-``` bash
-catkin_make -DPYTHON_EXECUTABLE=/usr/bin/python3
-```
-### Run VLMs Servers
-Each command should be run in a separate terminal.
-``` bash
-python -m vlm.detector.grounding_dino --port 12181
-python -m vlm.itm.blip2itm --port 12182
-python -m vlm.segmentor.sam --port 12183
-python -m vlm.detector.yolov7 --port 12184
-```
-### Launch Visualization and Main Algorithm
 ```bash
-source ./devel/setup.bash && roslaunch exploration_manager rviz.launch # RViz visualization
-source ./devel/setup.bash && roslaunch exploration_manager exploration.launch # ApexNav main algorithm
+ssh unitree@192.168.123.18
+
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=192.168.123.18
+unset ROS_HOSTNAME
+
+roscore
 ```
 
-### 📊 Evaluate Datasets in Habitat
-You can evaluate on all episodes of a dataset.
+### 终端 2：启动 Livox 驱动
+
 ```bash
-# Need to source the workspace
-source ./devel/setup.bash
+ssh unitree@192.168.123.18
 
-# Choose one datasets to evaluate
-python habitat_evaluation.py --dataset hm3dv1
-python habitat_evaluation.py --dataset hm3dv2 # default
-python habitat_evaluation.py --dataset mp3d
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=192.168.123.18
+unset ROS_HOSTNAME
 
-# You can also evaluate on one specific episode.
-python habitat_evaluation.py --dataset hm3dv2 test_epi_num=10 # episode_id 10
+cd livox_ws/
+source devel/setup.bash
+roslaunch livox_ros_driver2 msg_MID360.launch
 ```
-If you want to generate evaluation videos for each episode (videos will be categorized by task results), you can use the following command:
+
+### 终端 3：启动 FAST_LIO 定位
+
 ```bash
-python habitat_evaluation.py --dataset hm3dv2 need_video=true
+ssh unitree@192.168.123.18
+
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=192.168.123.18
+unset ROS_HOSTNAME
+
+cd catkin_ws/
+source /home/unitree/livox_ws/devel/setup.bash
+source devel/setup.bash
+roslaunch fast_lio mapping_mid360.launch
 ```
 
-### 🎮 Keyboard Control in Habitat
-You can also choose to manually control the agent in the Habitat simulator:
+### 终端 4：启动 RealSense
+
 ```bash
-# Need to source the workspace
-source ./devel/setup.bash
+ssh unitree@192.168.123.18
 
-python habitat_manual_control.py --dataset hm3dv1 # Default episode_id = 0
-python habitat_manual_control.py --dataset hm3dv1 test_epi_num=10 # episode_id = 10
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=192.168.123.18
+unset ROS_HOSTNAME
+
+cd catkin_ws/
+source devel/setup.bash
+roslaunch realsense2_camera rs_camera.launch \
+  depth_width:=424 depth_height:=240 depth_fps:=20 \
+  color_width:=424 color_height:=240 color_fps:=20 \
+  align_depth:=true
 ```
 
-### 🤖 Real-world Deployment Example
-If you want to run the real-world test example inside the Habitat simulator, please refer to the [Real World README](./real_world_test_example/README.md) for more details.
+如果要提高分辨率，可改为：
 
-<p align="center" style="font-size: 1.0em;">
-  <a href="">
-    <img src="assets/auto_search.gif" alt="apexnav_demo2" width="80%">
-  </a>
-  <br>
-  <em>
-    Trajectory Planning and MPC Control in Real-world Deployment Example in Habitat Simulator.
-  </em>
-</p>
-
-## 📋 TODO List
-
-- [x] Release the main algorithm of ApexNav
-- [x] Complete Installation and Usage documentation
-- [x] Add datasets download documentation
-- [x] Release the code of real-world deployment
-- [x] Add ROS2 support
-
-
-## 📚 Acknowledgment
-
-We would like to acknowledge the contributions of the following projects:
-- **[VLFM](https://github.com/bdaiinstitute/vlfm)**: For the concept of Vision-Language Frontier Maps.
-- **[FUEL](https://github.com/HKUST-Aerial-Robotics/FUEL)**: For the TSP-based efficient frontier exploration framework.
-## ✒️ Citation
-
-```bibtex
-@ARTICLE{zhang2025apexnav,
-  author={Zhang, Mingjie and Du, Yuheng and Wu, Chengkai and Zhou, Jinni and Qi, Zhenchao and Ma, Jun and Zhou, Boyu},
-  journal={IEEE Robotics and Automation Letters}, 
-  title={ApexNAV: An Adaptive Exploration Strategy for Zero-Shot Object Navigation With Target-Centric Semantic Fusion}, 
-  year={2025},
-  volume={10},
-  number={11},
-  pages={11530-11537},
-  keywords={Semantics;Navigation;Training;Robustness;Detectors;Noise measurement;Geometry;Three-dimensional displays;Object recognition;Faces;Search and rescue robots;vision-based navigation;autonomous agents},
-  doi={10.1109/LRA.2025.3606388}}
+```bash
+roslaunch realsense2_camera rs_camera.launch \
+  depth_width:=848 depth_height:=480 depth_fps:=30 \
+  color_width:=848 color_height:=480 color_fps:=30 \
+  align_depth:=true
 ```
+
+或：
+
+```bash
+roslaunch realsense2_camera rs_camera.launch \
+  depth_width:=1280 depth_height:=720 depth_fps:=30 \
+  color_width:=1280 color_height:=720 color_fps:=30 \
+  align_depth:=true
+```
+
+## 4. 主机侧启动
+
+所有主机终端先执行下面网络配置：
+
+```bash
+cd /home/ubt2204/ApexNav
+source ./scripts/activate_apexnav_real.sh
+
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=$(hostname -I | awk '{print $1}')
+unset ROS_HOSTNAME
+```
+
+如果主机无法解析 GO2 主机名，可补充：
+
+```bash
+echo "192.168.123.18 go2 ubuntu" | sudo tee -a /etc/hosts
+```
+
+启动顺序：终端 1、2、4、5 为必须；终端 3（录屏）为可选。
+
+### 主机终端 1：启动后端 4 个 VLM 服务（必须）
+
+```bash
+cd /home/ubt2204/ApexNav
+source ./scripts/activate_apexnav_real.sh
+
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=$(hostname -I | awk '{print $1}')
+unset ROS_HOSTNAME
+
+./scripts/run_vlm_real.sh
+```
+
+### 主机终端 2：启动 GO2 平台桥接（必须）
+
+```bash
+cd /home/ubt2204/ApexNav
+source ./scripts/activate_apexnav_real.sh
+
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=$(hostname -I | awk '{print $1}')
+unset ROS_HOSTNAME
+
+export INPUT_ODOM_TOPIC=/Odometry
+export ODOM_TOPIC=/apexnav/odom
+export SENSOR_POSE_TOPIC=/apexnav/sensor_pose
+export CMD_VEL_TOPIC=/cmd_vel
+
+export BASE_TO_LIO_X=0.0
+export BASE_TO_LIO_Y=0.0
+export BASE_TO_LIO_Z=0.0
+
+export BASE_TO_CAMERA_X=0.36
+export BASE_TO_CAMERA_Y=0.0
+export BASE_TO_CAMERA_Z=0.045
+export BASE_TO_CAMERA_ROLL=0.0
+export BASE_TO_CAMERA_PITCH=0.35
+export BASE_TO_CAMERA_YAW=0.0
+
+export FLATTEN_BASE_ROLL_PITCH=true
+export GO2_MAX_WZ=0.8
+export GO2_MIN_TURN_WZ=0.35
+
+./scripts/run_go2_platform_bridge_real.sh
+```
+
+### 主机终端 3：启动录屏守护（可选）
+
+```bash
+cd /home/ubt2204/ApexNav
+source ./scripts/activate_apexnav_real.sh
+
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=$(hostname -I | awk '{print $1}')
+unset ROS_HOSTNAME
+
+export DISPLAY=${DISPLAY:-:0}
+
+./scripts/run_record_real.sh
+```
+
+### 主机终端 4：启动感知节点（必须）
+
+```bash
+cd /home/ubt2204/ApexNav
+source ./scripts/activate_apexnav_real.sh
+
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=$(hostname -I | awk '{print $1}')
+unset ROS_HOSTNAME
+
+export ODOM_TOPIC=/apexnav/odom
+export SENSOR_POSE_TOPIC=/apexnav/sensor_pose
+export RGB_TOPIC=/camera/color/image_raw
+export DEPTH_TOPIC=/camera/aligned_depth_to_color/image_raw
+
+./scripts/run_real_perception.sh
+```
+
+### 主机终端 5：启动核心规划与轨迹跟踪（必须）
+
+```bash
+cd /home/ubt2204/ApexNav
+source ./scripts/activate_apexnav_real.sh
+
+export ROS_MASTER_URI=http://192.168.123.18:11311
+export ROS_IP=$(hostname -I | awk '{print $1}')
+unset ROS_HOSTNAME
+
+export TARGET_LABEL="storage bin"
+export ODOM_TOPIC=/apexnav/odom
+export SENSOR_POSE_TOPIC=/apexnav/sensor_pose
+export RGB_TOPIC=/camera/color/image_raw
+export DEPTH_TOPIC=/apexnav/perception/aligned_depth_to_color/image_raw
+export CMD_VEL_TOPIC=/cmd_vel
+
+./scripts/run_exploration_real.sh 2>&1 | tee output.log
+```
+
+这一步启动后会默认自动进入任务，不需要手动触发。
+
+## 5. 你最需要改的只有三类内容
+
+### 话题名
+
+默认桥接话题：
+
+```bash
+export INPUT_ODOM_TOPIC=/Odometry
+export ODOM_TOPIC=/apexnav/odom
+export SENSOR_POSE_TOPIC=/apexnav/sensor_pose
+export RGB_TOPIC=/camera/color/image_raw
+export DEPTH_TOPIC=/camera/aligned_depth_to_color/image_raw
+export CMD_VEL_TOPIC=/cmd_vel
+```
+
+如果你的平台话题不同，再按实际修改。
+
+### 平台外参
+
+桥接脚本依赖两组外参：
+
+- `BASE_TO_LIO_*`：`base_link -> lio_link`
+- `BASE_TO_CAMERA_*`：`base_link -> camera_link`
+
+默认值：
+
+```bash
+export BASE_TO_LIO_X=0.0
+export BASE_TO_LIO_Y=0.0
+export BASE_TO_LIO_Z=0.0
+
+export BASE_TO_CAMERA_X=0.36
+export BASE_TO_CAMERA_Y=0.0
+export BASE_TO_CAMERA_Z=0.045
+```
+
+### 深度图对应相机内参
+
+从实时 `camera_info` 读取，不要手填旧值：
+
+```bash
+rostopic echo -n 1 /camera/aligned_depth_to_color/camera_info
+```
+
+将 `K` 矩阵中的 `fx / fy / cx / cy` 写入环境变量：
+
+```bash
+export CAMERA_FX=...
+export CAMERA_FY=...
+export CAMERA_CX=...
+export CAMERA_CY=...
+```
+
+## 6. 上机前先做 6 个检查
+
+### 检查 1：确认 GO2 原始输入在发布
+
+```bash
+rostopic hz /Odometry
+rostopic hz /camera/color/image_raw
+rostopic hz /camera/aligned_depth_to_color/image_raw
+```
+
+### 检查 2：确认核心话题存在
+
+```bash
+rostopic list | egrep "/apexnav/odom|/apexnav/sensor_pose|/apexnav/perception/aligned_depth_to_color/image_raw|/camera/color/image_raw|/camera/aligned_depth_to_color/image_raw|/cmd_vel"
+```
+
+### 检查 3：确认里程计和相机位姿在更新
+
+```bash
+rostopic echo -n 1 /apexnav/odom
+rostopic echo -n 1 /apexnav/sensor_pose
+```
+
+### 检查 4：确认深度图编码
+
+```bash
+rostopic echo -n 1 /apexnav/perception/aligned_depth_to_color/image_raw/encoding
+```
+
+### 检查 5：确认 TF 连通
+
+```bash
+rosrun tf tf_echo world base_link
+rosrun tf tf_echo world camera_color_optical_frame
+```
+
+### 检查 6：确认环境完整
+
+```bash
+./scripts/check_apexnav_real.sh
+```
+
+## 9. 如果后续迁移到其他机器人
+
+### 1. 先保住最小输入
+
+只要新平台还能提供下面 4 个输入，ApexNav 就能接：
+
+- `/apexnav/odom`
+- `/apexnav/sensor_pose`
+- `/camera/color/image_raw`
+- `/camera/aligned_depth_to_color/image_raw`
+
+控制侧需要能消费 `/cmd_vel`。
+
+### 2. 先统一 TF 语义，再写桥接
+
+推荐统一为：
+
+```text
+world -> base_link
+world -> slam_link
+base_link -> lidar
+base_link -> camera_link
+camera_link -> camera_color_optical_frame
+```
+
+### 3. 桥接至少做两件事
+
+- 里程计桥接：定位系统输出转成 `/apexnav/odom`
+- 相机位姿桥接：`world -> camera_color_optical_frame` 转成 `/apexnav/sensor_pose`
+
+### 4. 外参必须重新标定
+
+迁移到新平台至少重新测量：
+
+- `base_link -> lidar`
+- `base_link -> camera_link`
+- 若定位算法有独立参考系，还需明确 `base_link -> slam_ref`
+
+### 5. 建议验证顺序
+
+1. 先只启动定位、深度、桥接和 RViz
+2. 确认 TF、深度图、机器人模型正常
+3. 再启动 `run_exploration_real.sh`
+4. 先验证固定点导航
+5. 最后启动 `run_real_perception.sh` 验证目标检测和自主搜索

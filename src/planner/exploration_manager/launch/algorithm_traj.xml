@@ -10,8 +10,6 @@
     <arg name="cy_"/>
     <arg name="fx_"/>
     <arg name="fy_"/>
-    <arg name="auto_start_vln_" default="true"/>
-    <arg name="auto_start_delay_" default="1.0"/>
     <arg name="wait_for_init_motion_" default="true"/>
     <arg name="skip_pixel_" default="1"/>
     <arg name="filter_min_height_" default="0.05"/>
@@ -45,8 +43,7 @@
 
         <!-- FSM mode selection -->
         <param name="is_real_world" value="$(arg is_real_world_)" type="bool"/>
-        <param name="fsm/auto_start_vln" value="$(arg auto_start_vln_)" type="bool"/>
-        <param name="fsm/auto_start_delay" value="$(arg auto_start_delay_)" type="double"/>
+        <param name="fsm/auto_start_delay" value="1.0" type="double"/>
         <param name="fsm/wait_for_init_motion" value="$(arg wait_for_init_motion_)" type="bool"/>
         <param name="fsm/object_reach_distance" value="$(arg object_reach_distance_)" type="double"/>
 

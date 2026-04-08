@@ -122,8 +122,6 @@ fi
 
 roslaunch exploration_manager exploration_traj_real.launch \
   target_label:="${TARGET_LABEL:-potted plant}" \
-  auto_start_vln:="${AUTO_START_VLN:-true}" \
-  auto_start_delay:="${AUTO_START_DELAY:-1.0}" \
   wait_for_init_motion:="${WAIT_FOR_INIT_MOTION}" \
   map_skip_pixel:="${MAP_SKIP_PIXEL}" \
   filter_min_height:="${FILTER_MIN_HEIGHT}" \

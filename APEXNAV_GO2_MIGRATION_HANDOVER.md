@@ -9,6 +9,11 @@
 如果你只想按当前稳定方式启动，请优先看 `real_world_test_example/GO2_CONDA_DEPLOY.md`。  
 如果你想理解 ApexNav 是如何从仿真迁到真机的，请看根目录另一份文档 `APEXNAV_SIM2REAL_DEEP_DIVE.md`。
 
+这里特别说明一下分工：
+
+- 本文保留具体 bug、报错、现象、根因、解决方式。
+- `APEXNAV_SIM2REAL_DEEP_DIVE.md` 只讲系统结构、传感器链路和代码逻辑差异，不再重复这些排障个案。
+
 ---
 
 ## 1. 当前稳定部署架构
