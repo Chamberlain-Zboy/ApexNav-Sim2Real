@@ -19,7 +19,7 @@ CAMERA_INFO_TOPIC="${CAMERA_INFO_TOPIC:-/camera/aligned_depth_to_color/camera_in
 AUTO_CAMERA_INTRINSICS="${AUTO_CAMERA_INTRINSICS:-true}"
 ODOM_TOPIC="${ODOM_TOPIC:-/apexnav/odom}"
 SENSOR_POSE_TOPIC="${SENSOR_POSE_TOPIC:-/apexnav/sensor_pose}"
-DEPTH_TOPIC="${DEPTH_TOPIC:-/camera/aligned_depth_to_color/image_raw}"
+DEPTH_TOPIC="${DEPTH_TOPIC:-/apexnav/perception/aligned_depth_to_color/image_raw}"
 CMD_VEL_TOPIC="${CMD_VEL_TOPIC:-/cmd_vel}"
 TOPIC_READY_TIMEOUT="${TOPIC_READY_TIMEOUT:-5.0}"
 FILTER_MIN_HEIGHT="${FILTER_MIN_HEIGHT:-0.05}"
@@ -86,7 +86,9 @@ if ! "${SCRIPT_DIR}/wait_for_ros_message.py" --topic "${SENSOR_POSE_TOPIC}" --ti
 fi
 
 if ! "${SCRIPT_DIR}/wait_for_ros_message.py" --topic "${DEPTH_TOPIC}" --timeout "${TOPIC_READY_TIMEOUT}" --label "depth image"; then
-  echo "[hint] RealSense aligned depth is not arriving. Check the GO2-side realsense launch and topic names." >&2
+  echo "[hint] Planning now defaults to the local bridged depth topic (${DEPTH_TOPIC})." >&2
+  echo "[hint] Make sure terminal 4 (run_real_perception.sh) is running before terminal 3." >&2
+  echo "[hint] If you explicitly want the old direct raw depth, set DEPTH_TOPIC=/camera/aligned_depth_to_color/image_raw." >&2
   exit 1
 fi
 

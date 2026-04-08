@@ -323,7 +323,7 @@ export TARGET_LABEL="chair"
 export ODOM_TOPIC=/apexnav/odom
 export SENSOR_POSE_TOPIC=/apexnav/sensor_pose
 export RGB_TOPIC=/camera/color/image_raw
-export DEPTH_TOPIC=/camera/aligned_depth_to_color/image_raw
+export DEPTH_TOPIC=/apexnav/perception/aligned_depth_to_color/image_raw
 export CMD_VEL_TOPIC=/cmd_vel
 
 ./scripts/run_exploration_real.sh 2>&1 | tee output.log
@@ -332,6 +332,8 @@ export CMD_VEL_TOPIC=/cmd_vel
 补充说明：
 
 - `run_exploration_real.sh` 现在默认会从 `/camera/aligned_depth_to_color/camera_info` 自动读取当前分辨率对应的 `fx / fy / cx / cy`
+- 终端 3 现在默认不再直接吃 GO2 远端的 raw depth，而是默认使用主机本地桥接后的 `/apexnav/perception/aligned_depth_to_color/image_raw`
+- 所以启动顺序上，建议先启动主机终端 4，再启动主机终端 3；否则终端 3 会因为等不到本地 depth 桥而直接退出
 - 所以你在 GO2 侧切换分辨率之后，只要重新启动主机终端 3，就会自动同步新内参
 - 如果当前相机宽度 `>= 1280`，终端 3 现在还会自动把 `map_ros/skip_pixel` 调到 `2`，这样可以保住建图和规划刷新率，不会影响 RViz 里看到的 RGB 清晰度
 - 如果你已经提前启动了 `run_record_real.sh`，终端 3 现在会自动通知录制守护开始录 `detected_image` 和建图视频；终端 3 退出后也会自动收尾
@@ -585,7 +587,7 @@ rostopic hz /camera/aligned_depth_to_color/image_raw
 ### 检查 2：确认核心话题都存在
 
 ```bash
-rostopic list | egrep "/apexnav/odom|/apexnav/sensor_pose|/camera/color/image_raw|/camera/aligned_depth_to_color/image_raw|/cmd_vel"
+rostopic list | egrep "/apexnav/odom|/apexnav/sensor_pose|/apexnav/perception/aligned_depth_to_color/image_raw|/camera/color/image_raw|/camera/aligned_depth_to_color/image_raw|/cmd_vel"
 ```
 
 ### 检查 3：确认里程计和相机位姿真的在跳
@@ -598,7 +600,7 @@ rostopic echo -n 1 /apexnav/sensor_pose
 ### 检查 4：确认深度图编码正确
 
 ```bash
-rostopic echo -n 1 /camera/aligned_depth_to_color/image_raw/encoding
+rostopic echo -n 1 /apexnav/perception/aligned_depth_to_color/image_raw/encoding
 ```
 
 ### 检查 5：确认 TF 连通

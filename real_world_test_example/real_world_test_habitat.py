@@ -107,8 +107,8 @@ class RealWorldNode:
         self.depth_topic = rospy.get_param(
             "~depth_topic", "/camera/aligned_depth_to_color/image_raw"
         )
-        self.sync_queue_size = int(rospy.get_param("~sync_queue_size", 3))
-        self.sync_slop = float(rospy.get_param("~sync_slop", 0.12))
+        self.sync_queue_size = int(rospy.get_param("~sync_queue_size", 10))
+        self.sync_slop = float(rospy.get_param("~sync_slop", 0.20))
         self.detect_min_interval = float(rospy.get_param("~detect_min_interval", 0.0))
         self.value_min_interval = float(rospy.get_param("~value_min_interval", 0.5))
         self.max_object_points = int(rospy.get_param("~max_object_points", 6000))
@@ -154,7 +154,7 @@ class RealWorldNode:
             "/detector/clouds_with_scores", MultipleMasksWithConfidence, queue_size=10
         )
         self.detect_img_pub_ = rospy.Publisher(
-            "/detector/detect_img", Image, queue_size=10
+            "/detector/detect_img", Image, queue_size=1, latch=True
         )
 
         # Initialize detector
@@ -224,6 +224,15 @@ class RealWorldNode:
             self.object_mask_stride,
         )
 
+    def publish_detect_image(self, image_rgb, header=None):
+        try:
+            detect_msg = self.bridge.cv2_to_imgmsg(image_rgb, encoding="rgb8")
+            if header is not None:
+                detect_msg.header = header
+            self.detect_img_pub_.publish(detect_msg)
+        except Exception as e:
+            rospy.logerr_throttle(5.0, "detect: Failed to publish detect_img: %s", e)
+
     def sync_detect_callback(self, rgb_msg, depth_msg, sensor_pose_msg):
         # If a detect run is already in progress, skip this invocation.
         if self.processing_detect:
@@ -233,6 +242,7 @@ class RealWorldNode:
             return
         self.last_detect_time = now
         self.processing_detect = True
+        rgb_cv = None
         try:
             rgb_cv = self.bridge.imgmsg_to_cv2(rgb_msg, desired_encoding="rgb8")
             depth_img = self.bridge.imgmsg_to_cv2(
@@ -257,6 +267,7 @@ class RealWorldNode:
 
             # If label not yet received, skip detection until available
             if self.label is None:
+                self.publish_detect_image(rgb_cv, rgb_msg.header)
                 rospy.logwarn_throttle(5.0, "Waiting for target label on /detector/label")
                 return
 
@@ -319,14 +330,14 @@ class RealWorldNode:
             cld_with_score_msg.confidence_scores = score_list
             cld_with_score_msg.label_indices = label_list
             # Publish the detection image for visualization
-            self.detect_img_pub_.publish(
-                self.bridge.cv2_to_imgmsg(detect_img, encoding="rgb8")
-            )
+            self.publish_detect_image(detect_img, rgb_msg.header)
 
             # Also publish the detected object clouds with scores so other nodes / RViz can use them
             self.cld_with_score_pub_.publish(cld_with_score_msg)
         except Exception as e:
             rospy.logerr("detect: Error in synchronized processing: %s", e)
+            if rgb_cv is not None:
+                self.publish_detect_image(rgb_cv, rgb_msg.header)
         finally:
             # mark processing complete so next invocation can proceed
             self.processing_detect = False

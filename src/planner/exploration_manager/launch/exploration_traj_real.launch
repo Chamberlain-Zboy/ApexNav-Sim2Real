@@ -24,7 +24,7 @@
 
   <arg name="odom_topic" default="/apexnav/odom"/>
   <arg name="sensor_pose_topic" default="/apexnav/sensor_pose"/>
-  <arg name="depth_topic" default="/camera/aligned_depth_to_color/image_raw"/>
+  <arg name="depth_topic" default="/apexnav/perception/aligned_depth_to_color/image_raw"/>
   <arg name="cmd_vel_topic" default="/cmd_vel"/>
 
   <arg name="camera_cx" default="216.03964233398438"/>
